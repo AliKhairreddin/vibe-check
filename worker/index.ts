@@ -569,10 +569,15 @@ export default {
         response = Response.json({ ...data, sender: env.RELEASE_EMAIL_FROM, sending_enabled: Boolean(env.RELEASE_EMAIL_FROM && env.RELEASE_EMAIL) }, { headers: { 'cache-control': 'no-store' } });
       }
       if (response.ok && releaseEmailRoute === 'send' && request.method === 'POST') {
-        const authorization = await response.json() as { email_id: string; owner_key: string };
+        const authorization = await response.json() as { email_id: string; owner_key: string; partner_key_id?: string };
         const delivery = deliverReleaseEmail(env, authorization);
         ctx.waitUntil(delivery.then(() => undefined));
-        response = await delivery;
+        const sent = await delivery;
+        for (const name of ['access-control-allow-origin', 'access-control-allow-credentials', 'access-control-expose-headers', 'vary']) {
+          const value = response.headers.get(name);
+          if (value) sent.headers.set(name, value);
+        }
+        response = sent;
       }
       if (surface === "admin" && url.pathname === "/api/admin/platform" && response.ok) {
         const data = await response.json() as Record<string, unknown>;

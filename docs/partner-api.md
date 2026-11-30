@@ -35,6 +35,8 @@ Keys are hashed before storage and can be independently scoped, expired, and rev
 | `reports:download` | Download JSON and offer-specific PDF reports |
 | `scans:write` | Upload live ad media, calculate fingerprints, and create reviews when content changes |
 | `scans:read` | Read the account's current ad fingerprints and observation history |
+| `reviews:release` | Release a completed, owned creative to an entitled advertiser |
+| `approval-emails:send` | Send the advertiser an approval invitation for a released creative |
 | `reviews:delete` | Permanently delete owned terminal reviews |
 
 The admin account can use **Unlimited monthly reviews** and **Unlimited queued submissions**. These remove per-account admission quotas; they do not remove file-size limits or the platform's bounded worker concurrency.
@@ -373,6 +375,16 @@ Poll the returned status URL. Once `report_ready` is `true`, retrieve:
 - `GET` or `HEAD /reviews/{review_id}/media` for a linked Google Drive creative with byte-range streaming.
 
 Every access check is enforced server-side. A key receives `404` for another account's review unless its partner account has explicit shared-history access to an offer evaluated by that review. Shared access returns only an authorized offer's report; it never grants access to another offer result stored on the same review.
+
+## Request advertiser approval
+
+1. Use `GET /offers` for your client selector. Submit to `POST /jobs` with an `offer_name`, your own `asset_id`, and a downloadable media URL, or send `offer_name` with a file or copy to `POST /reviews`. Keep each creative’s `review_id` alongside your asset ID.
+2. Wait for processing to complete. The completion webhook reports processing status. A green automated result alone does not record an advertiser decision.
+3. Call `POST /reviews/{review_id}/release` with `{"offer_id":"kissterra"}` using the `reviews:release` scope. This releases one completed creative to that advertiser. Repeating the call is safe. A first release returns `released: 1` and a repeat returns `released: 0`.
+4. Call `POST /reviews/{review_id}/approval-email` with `{"offer_id":"kissterra","to":["reviewer@example.com"]}`, the `approval-emails:send` scope, and an `Idempotency-Key` unique to the invitation. AdChecked sends a link to the advertiser’s authenticated decision page. Reuse the same key and recipients after a timeout. A replay returns the saved delivery status. If delivery is `sending` or `uncertain`, check the original delivery before issuing another invitation. `sent` means the email provider accepted it.
+5. Poll `GET /reviews/{review_id}/approval?offer_id=kissterra` with `reviews:read` while awaiting a decision (for example, once a minute). The response includes `external_id`, `released`, `decision` and `decided_at` (Unix milliseconds or null). A client may approve, disapprove or reset to pending. Forward to your downstream tool when `released` is true and `decision` is `approved`. Deduplicate the handoff using the review and offer IDs.
+
+These routes apply to your partner account’s own submissions and entitled offers. Shared-history access alone does not grant approval workflow permissions. The release and email scopes must be explicitly granted to a key. Send the Bearer token from your server.
 
 ## Resumable uploads
 

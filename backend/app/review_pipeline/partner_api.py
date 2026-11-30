@@ -24,7 +24,7 @@ from .models import ReviewVertical
 
 logger = logging.getLogger(__name__)
 
-API_SCOPES = (
+DEFAULT_API_SCOPES = (
     'reviews:create',
     'reviews:read',
     'history:read',
@@ -32,9 +32,8 @@ API_SCOPES = (
     'reports:download',
     'scans:write',
     'scans:read',
-    'reviews:delete',
 )
-DEFAULT_API_SCOPES = API_SCOPES[:-1]
+API_SCOPES = (*DEFAULT_API_SCOPES, 'reviews:delete', 'reviews:release', 'approval-emails:send')
 PARTNER_ID_PREFIX = 'partner_'
 KEY_ID_PREFIX = 'key_'
 MAX_EVIDENCE_BUNDLE_BYTES = 750_000

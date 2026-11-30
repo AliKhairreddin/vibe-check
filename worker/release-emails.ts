@@ -1,16 +1,22 @@
 type Email = {
   emailId: string; subject: string; message: string; signature: string; to: string[]; cc: string[]; replyTo: string;
+  partnerApproval?: { jobId: string }; offerId: string;
   status: 'draft' | 'sending' | 'sent' | 'uncertain'; links: { label: string; url: string }[];
 };
 
 export function emailRoute(path: string): 'options' | 'send' | null {
+  if (/^\/api\/v1\/reviews\/[a-f0-9]{32}\/approval-email$/.test(path)) return 'send';
   if (/^\/api\/(?:client\/[^/]+\/)?release-emails\/options$/.test(path)) return 'options';
   if (/^\/api\/(?:client\/[^/]+\/)?release-emails\/[a-f0-9]{32}\/send$/.test(path)) return 'send';
   return null;
 }
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
-export function renderReleaseEmail(email: Pick<Email, 'message' | 'signature' | 'links'>) {
+export function renderReleaseEmail(email: Pick<Email, 'message' | 'signature' | 'links'> & Partial<Pick<Email, 'offerId' | 'partnerApproval'>>) {
+  if (email.partnerApproval && email.offerId) {
+    const url = `https://app.adchecked.com/client/${encodeURIComponent(email.offerId)}/reviews/${encodeURIComponent(email.partnerApproval.jobId)}`;
+    return { text: `${email.message}\n\n${url}`, html: `<p>${escapeHtml(email.message)}</p><p><a href="${escapeHtml(url)}">Review creative</a></p>` };
+  }
   const footer = 'These review links are valid for 30 days. Anyone with a link can view the selected advertiser’s results.';
   return {
     text: [email.message, email.links.map(link => `${link.label} Link: ${link.url}`).join('\n\n'), email.signature, footer].filter(Boolean).join('\n\n'),
@@ -48,19 +54,19 @@ async function mutation<T>(env: Env, name: string, args: Record<string, unknown>
   const errorMessage = typeof data?.errorMessage === 'string' ? data.errorMessage : undefined;
   // Convex function failures can use a non-2xx status. Preserve known validation
   // messages before turning unexpected failures into a service error.
-  for (const message of ['Email unavailable', 'Preview expired. Create a fresh email preview', 'A selected link is no longer available. Create a fresh email preview', 'A selected creative is no longer released']) {
+  for (const message of ['Partner permission denied', 'Review or offer not found', 'A completed review is required', 'Email unavailable', 'Preview expired. Create a fresh email preview', 'A selected link is no longer available. Create a fresh email preview', 'A selected creative is no longer released']) {
     if (errorMessage?.includes(message)) throw new Error(message);
   }
   throw storageFailure(name, args, data?.status === 'error' ? 'function' : 'http', response.status, errorMessage);
 }
 
-export async function deliverReleaseEmail(env: Env, authorization: { email_id: string; owner_key: string }): Promise<Response> {
+export async function deliverReleaseEmail(env: Env, authorization: { email_id: string; owner_key: string; partner_key_id?: string }): Promise<Response> {
   const headers = { 'cache-control': 'no-store' };
   if (!env.RELEASE_EMAIL_FROM || !env.RELEASE_EMAIL) return Response.json({ detail: 'Email sending is not configured yet.' }, { status: 503, headers });
   const claimId = crypto.randomUUID();
   let claim: { claimed: boolean; email: Email };
   try {
-    claim = await mutation(env, 'claim', { emailId: authorization.email_id, ownerKey: authorization.owner_key, claimId, from: env.RELEASE_EMAIL_FROM });
+    claim = await mutation(env, 'claim', { emailId: authorization.email_id, ownerKey: authorization.owner_key, partnerKeyId: authorization.partner_key_id, claimId, from: env.RELEASE_EMAIL_FROM });
   } catch (error) {
     return Response.json({ detail: error instanceof Error ? error.message : 'Could not prepare delivery.' }, { status: error instanceof EmailStorageError ? 503 : 409, headers });
   }
@@ -69,7 +75,7 @@ export async function deliverReleaseEmail(env: Env, authorization: { email_id: s
   try {
     const result = await env.RELEASE_EMAIL.send({
       from: { email: env.RELEASE_EMAIL_FROM, name: 'Adchecked' }, to: claim.email.to,
-      ...(claim.email.cc.length ? { cc: claim.email.cc } : {}), replyTo: claim.email.replyTo,
+      ...(claim.email.cc.length ? { cc: claim.email.cc } : {}), ...(claim.email.replyTo ? { replyTo: claim.email.replyTo } : {}),
       subject: claim.email.subject, ...renderReleaseEmail(claim.email),
     });
     messageId = result.messageId;

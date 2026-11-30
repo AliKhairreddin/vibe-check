@@ -98,6 +98,18 @@ const endpoints: Array<{
     title: 'Check review status',
   },
   {
+    method: 'POST', path: '/reviews/{review_id}/release', scope: 'reviews:release', title: 'Release for client approval',
+    description: 'Send offer_id to give the selected advertiser access to a completed review you submitted.',
+  },
+  {
+    method: 'POST', path: '/reviews/{review_id}/approval-email', scope: 'approval-emails:send', title: 'Email the advertiser',
+    description: 'Send offer_id and a to array of email addresses. Reuse the same Idempotency-Key when retrying an invitation.',
+  },
+  {
+    method: 'GET', path: '/reviews/{review_id}/approval?offer_id=kissterra', scope: 'reviews:read', title: 'Read client approval',
+    description: 'Read the current human decision for the creative and offer. Forward to downstream tools when decision is approved.',
+  },
+  {
     description: 'Return the complete offer-specific compliance report once processing finishes.',
     method: 'GET',
     path: '/reviews/{review_id}/result?offer_id=acp',

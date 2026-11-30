@@ -406,6 +406,8 @@ export type ApiScope =
   | 'reports:download'
   | 'scans:write'
   | 'scans:read'
+  | 'reviews:release'
+  | 'approval-emails:send'
   | 'reviews:delete';
 
 export type ApiKeyRecord = {

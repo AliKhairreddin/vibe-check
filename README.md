@@ -197,7 +197,10 @@ The server-to-server Partner API is rooted at `https://api.adchecked.com/api/v1`
 | `POST /api/v1/assets/status-colors` | Refresh up to 100 asset colors without loading full reports |
 | `GET /api/v1/jobs/{asset_id}/result` | Read owned asset analysis, transcript, and issue breakdown; legacy review job IDs remain supported |
 | `GET /api/v1/assets/{asset_id}/result` | Unambiguous asset details; optional `review_id` pins an exact submission |
-| `POST /api/v1/reviews` | Authenticated partner creative or copy-only submission |
+| `POST /api/v1/reviews` | Submit a creative or ad copy with an optional offer selection |
+| `POST /api/v1/reviews/{review_id}/release` | Release an owned creative to the selected advertiser |
+| `POST /api/v1/reviews/{review_id}/approval-email` | Email a signed-in decision link with idempotent delivery |
+| `GET /api/v1/reviews/{review_id}/approval?offer_id=...` | Read the release state and current advertiser decision |
 | `GET /api/v1/reviews?offer_id=acp` | Browse authorized offer history with traffic-light results, summaries, preview findings, and artifact URLs |
 | `POST /api/v1/scans/creative` | Hash currently served ad media and review it only when media, copy, or policy changed |
 | `GET /api/v1/scans/ads/{ad_id}` | Read tenant-owned current fingerprint and linked review state |

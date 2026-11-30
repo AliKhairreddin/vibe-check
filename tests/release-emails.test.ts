@@ -204,3 +204,15 @@ test('a lost claim response leaves a durable claim and a status retry cannot sen
     assert.equal(sends, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test('partner approval email directs the advertiser to the signed-in decision page', () => {
+  const jobId = 'a'.repeat(32);
+  assert.equal(emailRoute(`/api/v1/reviews/${jobId}/approval-email`), 'send');
+  assert.equal(emailRoute(`/api/v1/reviews/${jobId}/release`), null);
+  const mail = renderReleaseEmail({ partnerApproval: { jobId }, offerId: 'lead-economy',
+    message: 'Sign in to review.', signature: '', links: [] });
+  const url = `https://app.adchecked.com/client/lead-economy/reviews/${jobId}`;
+  assert.ok(mail.text.includes(url));
+  assert.ok(mail.html.includes(`href="${url}"`));
+  assert.ok(!mail.text.includes('Anyone with a link'));
+});

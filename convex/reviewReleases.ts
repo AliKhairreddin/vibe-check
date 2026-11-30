@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { internalMutation, mutation, query, type QueryCtx } from "./_generated/server.js";
+import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import type { Doc } from "./_generated/dataModel";
 import { syncReviewOfferStats } from "./reviews.ts";
 import { queueReleaseNotifications } from './telegramMilestones.ts';
@@ -73,33 +73,37 @@ export const getSelection = query({
 export const release = mutation({
   args: { ...scopeArgs, jobIds: v.array(v.string()), offerIds: v.array(v.string()), confirmed: v.boolean(), releasedBy: v.string() },
   returns: v.object({ released: v.number(), offer_ids: v.array(v.string()) }),
-  handler: async (ctx, args) => {
-    const { reviews, eligible } = await selection(ctx, args);
-    if (!args.confirmed) throw new Error("Confirm the release before continuing");
-    const offerIds = [...new Set(args.offerIds)];
-    if (!offerIds.length || offerIds.some(id => !eligible.some(rows => rows.some(row => row.offerId === id)))) {
-      throw new Error("Choose offers that were evaluated for these creatives");
-    }
-    let released = 0;
-    const notifications: { jobId: string; batchId?: string; offerIds: string[] }[] = [];
-    const now = Date.now();
-    for (const [index, review] of reviews.entries()) {
-      const additions = eligible[index].filter(row => row.withheld && offerIds.includes(row.offerId)).map(row => row.offerId);
-      if (!additions.length) continue;
-      const releasedOfferIds = [...new Set([...(review.releasedOfferIds ?? review.offerIds ?? []), ...additions])];
-      const patch = { releasedOfferIds, releasedAt: review.releasedAt ?? now, updatedAt: now };
-      await ctx.db.patch(review._id, patch);
-      for (const stat of eligible[index]) {
-        if (additions.includes(stat.offerId)) await ctx.db.patch(stat._id, { withheld: undefined, updatedAt: now });
-      }
-      await ctx.db.insert("reviewReleaseEvents", { jobId: review.jobId, offerIds: additions, releasedBy: args.publisherId ? `publisher:${args.publisherId}` : args.releasedBy, createdAt: now });
-      notifications.push({ jobId: review.jobId, batchId: review.batchId, offerIds: additions });
-      released += additions.length;
-    }
-    await queueReleaseNotifications(ctx, notifications);
-    return { released, offer_ids: offerIds };
-  },
+  handler: releaseCreatives,
 });
+
+async function releaseCreatives(ctx: MutationCtx, args: Scope & {
+  jobIds: string[]; offerIds: string[]; confirmed: boolean; releasedBy: string;
+}) {
+  const { reviews, eligible } = await selection(ctx, args);
+  if (!args.confirmed) throw new Error("Confirm the release before continuing");
+  const offerIds = [...new Set(args.offerIds)];
+  if (!offerIds.length || offerIds.some(id => !eligible.some(rows => rows.some(row => row.offerId === id)))) {
+    throw new Error("Choose offers that were evaluated for these creatives");
+  }
+  let released = 0;
+  const notifications: { jobId: string; batchId?: string; offerIds: string[] }[] = [];
+  const now = Date.now();
+  for (const [index, review] of reviews.entries()) {
+    const additions = eligible[index].filter(row => row.withheld && offerIds.includes(row.offerId)).map(row => row.offerId);
+    if (!additions.length) continue;
+    const releasedOfferIds = [...new Set([...(review.releasedOfferIds ?? review.offerIds ?? []), ...additions])];
+    const patch = { releasedOfferIds, releasedAt: review.releasedAt ?? now, updatedAt: now };
+    await ctx.db.patch(review._id, patch);
+    for (const stat of eligible[index]) {
+      if (additions.includes(stat.offerId)) await ctx.db.patch(stat._id, { withheld: undefined, updatedAt: now });
+    }
+    await ctx.db.insert("reviewReleaseEvents", { jobId: review.jobId, offerIds: additions, releasedBy: args.publisherId ? `publisher:${args.publisherId}` : args.releasedBy, createdAt: now });
+    notifications.push({ jobId: review.jobId, batchId: review.batchId, offerIds: additions });
+    released += additions.length;
+  }
+  await queueReleaseNotifications(ctx, notifications);
+  return { released, offer_ids: offerIds };
+}
 
 // One-time operator repair requested for the September 8 SmartFinancial auto upload.
 // Internal only: the publisher release API is additive and cannot recall a release.
@@ -122,5 +126,54 @@ export const restrictSmartFinancialAutoBatch = internalMutation({
       await ctx.db.insert("reviewReleaseEvents", { jobId: row.jobId, offerIds: ["smart-financial"], releasedBy: "admin:smart-financial-visibility-repair", createdAt: now });
     }
     return { batch_id: batchId, job_ids: rows.map(row => row.jobId), visible_offer_ids: ["smart-financial"] };
+  },
+});
+
+export const partnerApprovalArgs = {
+  secret: v.string(), partnerId: v.string(), keyId: v.string(), jobId: v.string(), offerId: v.string(),
+};
+type PartnerApproval = { secret: string; partnerId: string; keyId: string; jobId: string; offerId: string };
+
+export async function checkPartnerReview(ctx: QueryCtx, args: PartnerApproval, scope: string) {
+  authorize(args);
+  const [partner, key, link] = await Promise.all([
+    ctx.db.query('apiPartners').withIndex('by_partner_id', q => q.eq('partnerId', args.partnerId)).unique(),
+    ctx.db.query('apiKeys').withIndex('by_key_id', q => q.eq('keyId', args.keyId)).unique(),
+    ctx.db.query('apiReviewLinks').withIndex('by_job_id', q => q.eq('jobId', args.jobId)).unique(),
+  ]);
+  if (partner?.status !== 'active' || key?.status !== 'active' || key.partnerId !== args.partnerId ||
+      (key.expiresAt !== undefined && key.expiresAt <= Date.now()) || !key.scopes.includes(scope)) {
+    throw new Error('Partner permission denied');
+  }
+  if (!link || link.partnerId !== partner.partnerId || link.status === 'deleted' ||
+      (link.requestedOfferId && link.requestedOfferId !== args.offerId) ||
+      (partner.allowedOfferIds.length && !partner.allowedOfferIds.includes(args.offerId))) throw new Error('Review or offer not found');
+  const stat = await ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id',
+    q => q.eq('jobId', args.jobId).eq('offerId', args.offerId)).unique();
+  if (link.status !== 'complete') throw new Error('A completed review is required');
+  if (!stat || stat.deletedAt !== undefined || stat.status !== 'complete' || !stat.resultStatus) throw new Error('Review or offer not found');
+  return { stat, link };
+}
+
+export const releasePartnerReview = mutation({
+  args: partnerApprovalArgs,
+  returns: v.object({ released: v.number(), offer_ids: v.array(v.string()) }),
+  handler: async (ctx, args) => {
+    await checkPartnerReview(ctx, args, 'reviews:release');
+    return releaseCreatives(ctx, { secret: args.secret, jobIds: [args.jobId], offerIds: [args.offerId],
+      confirmed: true, releasedBy: `partner:${args.partnerId}` });
+  },
+});
+
+export const partnerDecision = query({
+  args: partnerApprovalArgs,
+  returns: v.object({ review_id: v.string(), offer_id: v.string(), external_id: v.union(v.string(), v.null()), released: v.boolean(),
+    decision: v.union(v.literal('approved'), v.literal('disapproved'), v.literal('pending')), decided_at: v.union(v.number(), v.null()) }),
+  handler: async (ctx, args) => {
+    const { stat, link } = await checkPartnerReview(ctx, args, 'reviews:read');
+    const decision = stat.withheld ? null : await ctx.db.query('clientReviewDecisions').withIndex('by_client_id_and_offer_id_and_job_id',
+      q => q.eq('clientId', args.offerId).eq('offerId', args.offerId).eq('jobId', args.jobId)).unique();
+    return { review_id: args.jobId, offer_id: args.offerId, external_id: link.externalId ?? null,
+      released: !stat.withheld, decision: decision?.decision ?? 'pending' as const, decided_at: decision?.decidedAt ?? null };
   },
 });

@@ -12,6 +12,8 @@ const API_SCOPES = new Set([
   "reports:download",
   "reviews:create",
   "reviews:delete",
+  "reviews:release",
+  "approval-emails:send",
   "reviews:read",
   "scans:read",
   "scans:write",

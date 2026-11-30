@@ -1,4 +1,5 @@
 import { v } from 'convex/values';
+import { checkPartnerReview, partnerApprovalArgs } from './reviewReleases.ts';
 import { recordEmailDelivery } from './telegramMilestones.ts';
 import { mutation, query, type QueryCtx } from './_generated/server.js';
 import type { Doc } from './_generated/dataModel';
@@ -111,14 +112,48 @@ export const prepare = mutation({
   },
 });
 
+// The partner notification opens the authenticated decision page for one released
+// creative. It does not create a public share or depend on a dashboard batch.
+export const preparePartnerApproval = mutation({
+  args: { ...partnerApprovalArgs, emailId: v.string(), to: v.array(v.string()) },
+  returns: v.object({ email_id: v.string(), owner_key: v.string(), partner_key_id: v.string() }),
+  handler: async (ctx, args) => {
+    const { stat } = await checkPartnerReview(ctx, args, 'approval-emails:send');
+    if (stat.withheld) throw new Error('Release the creative to this advertiser first');
+    const ownerKey = `partner:${args.partnerId}`;
+    const previous = await ctx.db.query('releaseEmails').withIndex('by_email_id', q => q.eq('emailId', args.emailId)).unique();
+    if (previous) {
+      if (previous.ownerKey !== ownerKey || previous.partnerApproval?.jobId !== args.jobId ||
+          previous.offerId !== args.offerId || JSON.stringify(previous.to) !== JSON.stringify(args.to)) {
+        throw new Error('Idempotency-Key already used for another approval email');
+      }
+    } else {
+      const now = Date.now();
+      await ctx.db.insert('releaseEmails', {
+        emailId: args.emailId, ownerKey, partnerApproval: { jobId: args.jobId, partnerId: args.partnerId },
+        offerId: args.offerId, to: args.to, cc: [], replyTo: '', subject: 'A creative is ready for your approval',
+        message: 'Please sign in to AdChecked to review this creative and record your decision.',
+        signature: '', links: [], status: 'draft', createdAt: now, expiresAt: now + 86400000,
+      });
+    }
+    return { email_id: args.emailId, owner_key: ownerKey, partner_key_id: args.keyId };
+  },
+});
+
 export const claim = mutation({
-  args: { secret: v.string(), emailId: v.string(), ownerKey: v.string(), claimId: v.string(), from: v.string() },
+  args: { secret: v.string(), emailId: v.string(), ownerKey: v.string(), claimId: v.string(), from: v.string(), partnerKeyId: v.optional(v.string()) },
   returns: v.object({ claimed: v.boolean(), email: v.object(emailFields) }),
   handler: async (ctx, args) => {
     authorize({ secret: args.secret });
     const row = await ctx.db.query('releaseEmails').withIndex('by_email_id', q => q.eq('emailId', args.emailId)).unique();
     if (!row || row.ownerKey !== args.ownerKey) throw new Error('Email unavailable');
     const { _id, _creationTime, claimId, ...email } = row;
+    if (row.partnerApproval) {
+      if (!args.partnerKeyId) throw new Error('Email unavailable');
+      const { stat } = await checkPartnerReview(ctx, { secret: args.secret, ...row.partnerApproval,
+        keyId: args.partnerKeyId, offerId: row.offerId }, 'approval-emails:send');
+      if (stat.withheld) throw new Error('A selected creative is no longer released');
+    }
     if (row.status !== 'draft') return { claimed: false, email };
     if (row.expiresAt <= Date.now() || row.createdAt < Date.now() - 86400000) throw new Error('Preview expired. Create a fresh email preview');
     // Recheck share revocation and release state immediately before delivery.

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
-from . import workspaces, platform_monitoring, release_emails
+from . import workspaces, platform_monitoring, release_emails, partner_approvals
 from .review_pipeline.models import (
     BatchReviewContext,
     BatchFailure,
@@ -2075,6 +2075,7 @@ async def partner_create_review(
     notes:str=Form(''),
     manual_transcript:str=Form(''),
     external_id:str=Form(''),
+    offer_name:str|None=Form(None, max_length=200),
     frame_interval_seconds:float=Form(1.0),
     scene_detection:bool=Form(False),
 ):
@@ -2092,6 +2093,7 @@ async def partner_create_review(
         frame_interval_seconds=frame_interval_seconds,
         scene_detection=scene_detection,
         external_id=external_id,
+        offer_name=offer_name,
     )
     upload=creative or video
     if upload is None:
@@ -2108,6 +2110,8 @@ async def partner_create_review(
                 creative_name=creative_name,
                 external_id=external_id,
                 idempotency_key=idempotency_key,
+                requested_offer_id=meta.primary_offer_id if offer_name is not None else None,
+                offer_name=meta.offer_profiles[0].display_name if offer_name is not None else None,
                 media_kind='copy_only',
                 file_name=file_name,
                 file_size=file_size,
@@ -2161,6 +2165,8 @@ async def partner_create_review(
             creative_name=creative_name,
             external_id=external_id,
             idempotency_key=idempotency_key,
+            requested_offer_id=meta.primary_offer_id if offer_name is not None else None,
+            offer_name=meta.offer_profiles[0].display_name if offer_name is not None else None,
             media_kind=media_kind,
             file_name=file_name,
             file_size=size,
@@ -2488,6 +2494,7 @@ async def partner_complete_upload(
     notes:str=Form(''),
     manual_transcript:str=Form(''),
     external_id:str=Form(''),
+    offer_name:str|None=Form(None, max_length=200),
     frame_interval_seconds:float=Form(1.0),
     scene_detection:bool=Form(False),
 ):
@@ -2507,6 +2514,7 @@ async def partner_complete_upload(
         frame_interval_seconds=frame_interval_seconds,
         scene_detection=scene_detection,
         external_id=external_id,
+        offer_name=offer_name,
     )
     chunks_dir=upload_dir/UPLOAD_CHUNKS_DIR
     chunk_paths=[chunks_dir/f'{index:06d}.part' for index in range(int(metadata['chunk_count']))]
@@ -2528,6 +2536,8 @@ async def partner_complete_upload(
             creative_name=creative_name,
             external_id=external_id,
             idempotency_key=idempotency_key,
+            requested_offer_id=meta.primary_offer_id if offer_name is not None else None,
+            offer_name=meta.offer_profiles[0].display_name if offer_name is not None else None,
             media_kind=str(metadata['media_kind']),
             file_name=str(metadata['file_name']),
             file_size=int(metadata['size']),
@@ -4055,6 +4065,7 @@ advertiser_guidelines.register(app)
 advertiser_verticals.register(app)
 workspaces.register(app)
 release_emails.register(app)
+partner_approvals.register(app)
 platform_monitoring.register(app)
 
 static=Path('frontend/dist')

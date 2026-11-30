@@ -131,6 +131,7 @@ const groups: EndpointGroup[] = [
 ];
 
 const reviewFormFields: RequestField[] = [
+  { name: 'offer_name', label: 'Offer name or ID', location: 'form', placeholder: 'kissterra' },
   {
     name: 'creative',
     label: 'Creative file',
@@ -432,6 +433,26 @@ const endpoints: Endpoint[] = [
     description: 'Poll until report_ready is true, or inspect the failure message when processing cannot finish.',
     scope: 'reviews:read',
     fields: [jobIdField],
+  },
+  {
+    id: 'release-review', group: 'reviews-results', method: 'POST', path: '/api/v1/reviews/{job_id}/release',
+    title: 'Release to an advertiser', description: 'Make a completed, owned creative available in the selected advertiser’s portal.',
+    scope: 'reviews:release', bodyEncoding: 'json', fields: [jobIdField,
+      { name: 'offer_id', label: 'Advertiser offer ID', location: 'json', required: true, placeholder: 'kissterra' }],
+  },
+  {
+    id: 'send-approval-email', group: 'reviews-results', method: 'POST', path: '/api/v1/reviews/{job_id}/approval-email',
+    title: 'Send approval email', description: 'Send recipients a sign-in link to the released creative. Reuse the same idempotency key on retries.',
+    scope: 'approval-emails:send', bodyEncoding: 'json', fields: [jobIdField,
+      { name: 'offer_id', label: 'Advertiser offer ID', location: 'json', required: true, placeholder: 'kissterra' },
+      { name: 'to', label: 'Recipient addresses (JSON array)', location: 'json', jsonValue: true, required: true, placeholder: '["reviewer@example.com"]' },
+      { name: 'Idempotency-Key', label: 'Idempotency key', location: 'header', required: true, placeholder: 'creative-123-invite-1' }],
+  },
+  {
+    id: 'advertiser-decision', group: 'reviews-results', method: 'GET', path: '/api/v1/reviews/{job_id}/approval',
+    title: 'Read advertiser decision', description: 'Returns pending, approved or disapproved for this advertiser, plus the original external ID.',
+    scope: 'reviews:read', fields: [jobIdField,
+      { name: 'offer_id', label: 'Advertiser offer ID', location: 'query', required: true, placeholder: 'kissterra' }],
   },
   {
     id: 'review-result',
