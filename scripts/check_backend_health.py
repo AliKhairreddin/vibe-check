@@ -28,7 +28,12 @@ def check_backend_health():
             assert signup.status_code == 422, 'Activated backend does not serve the current signup route'
             missing = {tuple(item.get('loc', [])) for item in signup.json().get('detail', []) if item.get('type') == 'missing'}
             assert {('body', field) for field in ('workspace_name', 'email', 'password')} <= missing, 'Activated backend has an unexpected signup schema'
-            print(f'Activated backend {expected_revision} passed shard, OCR and signup route checks.')
+            schema = httpx.get('https://api.adchecked.com/api/v1/openapi.json', timeout=90)
+            schema.raise_for_status()
+            paths = schema.json()['paths']
+            for method, suffix in [('post', 'release'), ('post', 'approval-email'), ('get', 'approval')]:
+                assert method in paths.get('/api/v1/reviews/{job_id}/' + suffix, {}), 'Partner approval route missing'
+            print(f'Activated backend {expected_revision} passed shard, OCR, signup and partner approval route checks.')
             return
         except AssertionError as exc:
             failure = str(exc)

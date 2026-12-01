@@ -66,7 +66,7 @@ def register(app):
                 return result
         except Exception as exc:
             for status, message in (
-                (403, 'Partner permission denied'), (404, 'Review or offer not found'), (409, 'A completed review is required'),
+                (403, 'Partner permission denied'), (404, 'Review or offer not found'), (404, 'Creative unavailable'), (409, 'A completed review is required'),
                 (409, 'Choose offers that were evaluated for these creatives'), (409, 'Only completed creatives can be released'),
                 (409, 'Release the creative to this advertiser first'), (409, 'Idempotency-Key already used for another approval email'),
             ):

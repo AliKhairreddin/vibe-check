@@ -1,4 +1,4 @@
-import { v } from 'convex/values';
+import { ConvexError, v } from 'convex/values';
 import { checkPartnerReview, partnerApprovalArgs } from './reviewReleases.ts';
 import { recordEmailDelivery } from './telegramMilestones.ts';
 import { mutation, query, type QueryCtx } from './_generated/server.js';
@@ -81,7 +81,7 @@ export const prepare = mutation({
     // Repeating an identical preview request returns the same draft and links.
     const existing = await ctx.db.query('releaseEmails').withIndex('by_email_id', q => q.eq('emailId', args.emailId)).unique();
     if (existing) {
-      if (existing.ownerKey !== ownerKey) throw new Error('Email unavailable');
+      if (existing.ownerKey !== ownerKey) throw new ConvexError('Email unavailable');
       const { _id, _creationTime, claimId, ...view } = existing;
       return view;
     }
@@ -119,13 +119,13 @@ export const preparePartnerApproval = mutation({
   returns: v.object({ email_id: v.string(), owner_key: v.string(), partner_key_id: v.string() }),
   handler: async (ctx, args) => {
     const { stat } = await checkPartnerReview(ctx, args, 'approval-emails:send');
-    if (stat.withheld) throw new Error('Release the creative to this advertiser first');
+    if (stat.withheld) throw new ConvexError('Release the creative to this advertiser first');
     const ownerKey = `partner:${args.partnerId}`;
     const previous = await ctx.db.query('releaseEmails').withIndex('by_email_id', q => q.eq('emailId', args.emailId)).unique();
     if (previous) {
       if (previous.ownerKey !== ownerKey || previous.partnerApproval?.jobId !== args.jobId ||
           previous.offerId !== args.offerId || JSON.stringify(previous.to) !== JSON.stringify(args.to)) {
-        throw new Error('Idempotency-Key already used for another approval email');
+        throw new ConvexError('Idempotency-Key already used for another approval email');
       }
     } else {
       const now = Date.now();
@@ -146,27 +146,27 @@ export const claim = mutation({
   handler: async (ctx, args) => {
     authorize({ secret: args.secret });
     const row = await ctx.db.query('releaseEmails').withIndex('by_email_id', q => q.eq('emailId', args.emailId)).unique();
-    if (!row || row.ownerKey !== args.ownerKey) throw new Error('Email unavailable');
+    if (!row || row.ownerKey !== args.ownerKey) throw new ConvexError('Email unavailable');
     const { _id, _creationTime, claimId, ...email } = row;
     if (row.partnerApproval) {
-      if (!args.partnerKeyId) throw new Error('Email unavailable');
+      if (!args.partnerKeyId) throw new ConvexError('Email unavailable');
       const { stat } = await checkPartnerReview(ctx, { secret: args.secret, ...row.partnerApproval,
         keyId: args.partnerKeyId, offerId: row.offerId }, 'approval-emails:send');
-      if (stat.withheld) throw new Error('A selected creative is no longer released');
+      if (stat.withheld) throw new ConvexError('A selected creative is no longer released');
     }
     if (row.status !== 'draft') return { claimed: false, email };
-    if (row.expiresAt <= Date.now() || row.createdAt < Date.now() - 86400000) throw new Error('Preview expired. Create a fresh email preview');
+    if (row.expiresAt <= Date.now() || row.createdAt < Date.now() - 86400000) throw new ConvexError('Preview expired. Create a fresh email preview');
     // Recheck share revocation and release state immediately before delivery.
     for (const link of row.links) {
       const share = await ctx.db.query('publicShares').withIndex('by_share_id', q => q.eq('shareId', link.shareId)).unique();
-      if (!share || share.revokedAt !== undefined || share.expiresAt <= Date.now()) throw new Error('A selected link is no longer available. Create a fresh email preview');
+      if (!share || share.revokedAt !== undefined || share.expiresAt <= Date.now()) throw new ConvexError('A selected link is no longer available. Create a fresh email preview');
       for (const jobId of link.jobIds) {
         if (row.publisherId) {
           const submission = await ctx.db.query('publisherSubmissions').withIndex('by_client_id_and_job_id', q => q.eq('clientId', row.clientId!).eq('jobId', jobId)).unique();
-          if (submission?.publisherId !== row.publisherId) throw new Error('Email unavailable');
+          if (submission?.publisherId !== row.publisherId) throw new ConvexError('Email unavailable');
         }
         const stat = await ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id', q => q.eq('jobId', jobId).eq('offerId', row.offerId)).unique();
-        if (!stat || stat.withheld || stat.deletedAt !== undefined || stat.status !== 'complete') throw new Error('A selected creative is no longer released');
+        if (!stat || stat.withheld || stat.deletedAt !== undefined || stat.status !== 'complete') throw new ConvexError('A selected creative is no longer released');
       }
     }
     const sendingAt = Date.now();
@@ -182,7 +182,7 @@ export const finish = mutation({
   handler: async (ctx, args) => {
     authorize({ secret: args.secret });
     const row = await ctx.db.query('releaseEmails').withIndex('by_email_id', q => q.eq('emailId', args.emailId)).unique();
-    if (!row || row.claimId !== args.claimId) throw new Error('Email unavailable');
+    if (!row || row.claimId !== args.claimId) throw new ConvexError('Email unavailable');
     if (row.status === 'sending') {
       const patch = { status: args.status, ...(args.status === 'sent' ? { sentAt: Date.now(), messageId: args.messageId } : {}) };
       await ctx.db.patch(row._id, patch);

@@ -56,7 +56,14 @@ def test_health_check_verifies_workers_shards_and_ocr(monkeypatch):
     monkeypatch.setenv('CONFIGURED_BACKEND_SHARDS', '40')
     monkeypatch.setattr(check_backend_health.time, 'sleep', lambda _: None)
     state = {'image_revision': 'c' * 40, 'workers': 5, 'configured_shards': 40, 'ocr': {'engine': 'PP-OCRv6_small', 'ready': True, 'workers': 2, 'cpu_threads': 2}}
-    monkeypatch.setattr(check_backend_health.httpx, 'get', lambda *a, **kw: SimpleNamespace(raise_for_status=lambda: None, json=lambda: state))
+    def get_probe(url, **kwargs):
+        if url.endswith('/api/v1/openapi.json'):
+            assert 'headers' not in kwargs
+            paths = {'/api/v1/reviews/{job_id}/' + suffix: {method: {}} for method, suffix in [
+                ('post', 'release'), ('post', 'approval-email'), ('get', 'approval')]}
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {'paths': paths})
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: state)
+    monkeypatch.setattr(check_backend_health.httpx, 'get', get_probe)
     calls = []
     def signup_probe(url, **kwargs):
         calls.append((url, kwargs))
@@ -92,7 +99,7 @@ def test_activation_rejects_a_signup_capable_backend_from_another_revision(monke
         'engine': 'PP-OCRv6_small', 'ready': True, 'workers': 2, 'cpu_threads': 2,
     })
     client = TestClient(main.app)
-    monkeypatch.setattr(check_backend_health.httpx, 'get', lambda url, headers, timeout: client.get(url, headers=headers))
+    monkeypatch.setattr(check_backend_health.httpx, 'get', lambda url, timeout, headers=None: client.get(url, headers=headers))
     monkeypatch.setattr(check_backend_health.httpx, 'post', lambda url, headers, json, timeout: client.post(url, headers=headers, json=json))
     monkeypatch.setattr(check_backend_health, 'read_backend_secret', lambda: 'health-fixture')
     monkeypatch.setattr(check_backend_health.time, 'sleep', lambda _: None)

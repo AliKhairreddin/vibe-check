@@ -92,12 +92,16 @@ def test_convex_transport_recovers_network_failure_without_losing_lease(convex_t
     assert all(row['args']['apiLeaseId'] == 'active-lease' for row in payloads)
 
 
-def test_convex_function_errors_are_not_retried(convex_transport, monkeypatch):
+@pytest.mark.parametrize('body', [
+    {'errorMessage': 'Invalid review'},
+    {'errorMessage': '[Request ID: test] Server Error', 'errorData': 'Invalid review'},
+])
+def test_convex_function_errors_are_not_retried(convex_transport, monkeypatch, body):
     calls = []
 
     def respond(request):
         calls.append(request)
-        return httpx.Response(200, json={'status': 'error', 'errorMessage': 'Invalid review'})
+        return httpx.Response(200, json={'status': 'error', **body})
 
     monkeypatch.setattr(storage, '_convex_client', httpx.Client(transport=httpx.MockTransport(respond)))
     with pytest.raises(RuntimeError, match='Invalid review'):

@@ -216,6 +216,11 @@ def _convex_call(kind:str, path:str, args:dict[str, Any])->Any:
         raise urllib.error.URLError(type(exc).__name__) from None
     data=response.json()
     if data.get('status') != 'success':
+        # Production Convex deployments redact ordinary exception messages.
+        # Explicit string ConvexError data is the server's public application error.
+        public_error = data.get('errorData')
+        if isinstance(public_error, str):
+            raise RuntimeError(public_error)
         message=data.get('errorMessage') or 'Convex request failed'
         if re.search(
             r'Documents read from or written to.+changed while this mutation was being run'

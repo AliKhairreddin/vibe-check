@@ -175,7 +175,7 @@ test('storage failures are service errors with safe diagnostics and never call t
     assert.equal((await deliverReleaseEmail(env, auth)).status, 503);
     globalThis.fetch = async () => { throw new Error(`Network error ${secret}`); };
     assert.equal((await deliverReleaseEmail(env, auth)).status, 503);
-    globalThis.fetch = async () => Response.json({ status: 'error', errorMessage: 'Preview expired. Create a fresh email preview' }, { status: 560 });
+    globalThis.fetch = async () => Response.json({ status: 'error', errorMessage: 'Server Error', errorData: 'Preview expired. Create a fresh email preview' }, { status: 560 });
     const validation = await deliverReleaseEmail(env, auth);
     assert.equal(validation.status, 409);
     assert.equal((await validation.json()).detail, 'Preview expired. Create a fresh email preview');

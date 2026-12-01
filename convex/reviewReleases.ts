@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import type { Doc } from "./_generated/dataModel";
 import { syncReviewOfferStats } from "./reviews.ts";
@@ -34,16 +34,16 @@ async function selection(ctx: QueryCtx, args: Scope & Target) {
       .filter(review => review.deletedAt === undefined && review.status !== "failed");
   } else {
     const rows = await Promise.all(ids.map(jobId => ctx.db.query("reviews").withIndex("by_job_id", q => q.eq("jobId", jobId)).unique()));
-    if (rows.some(row => !row || row.deletedAt !== undefined)) throw new Error("Creative unavailable");
+    if (rows.some(row => !row || row.deletedAt !== undefined)) throw new ConvexError("Creative unavailable");
     reviews = rows as Doc<"reviews">[];
   }
   if (!reviews.length || reviews.length > 100) throw new Error("Select between 1 and 100 completed creatives");
   for (const review of reviews) {
-    if (review.status !== "complete" || !review.reportReady) throw new Error("Only completed creatives can be released");
+    if (review.status !== "complete" || !review.reportReady) throw new ConvexError("Only completed creatives can be released");
     if (args.publisherId) {
       const owner = await ctx.db.query("publisherSubmissions")
         .withIndex("by_client_id_and_job_id", q => q.eq("clientId", args.clientId!).eq("jobId", review.jobId)).unique();
-      if (owner?.publisherId !== args.publisherId) throw new Error("Creative unavailable");
+      if (owner?.publisherId !== args.publisherId) throw new ConvexError("Creative unavailable");
     }
   }
   const stats = await Promise.all(reviews.map(review => ctx.db.query("reviewOfferStats")
@@ -83,7 +83,7 @@ async function releaseCreatives(ctx: MutationCtx, args: Scope & {
   if (!args.confirmed) throw new Error("Confirm the release before continuing");
   const offerIds = [...new Set(args.offerIds)];
   if (!offerIds.length || offerIds.some(id => !eligible.some(rows => rows.some(row => row.offerId === id)))) {
-    throw new Error("Choose offers that were evaluated for these creatives");
+    throw new ConvexError("Choose offers that were evaluated for these creatives");
   }
   let released = 0;
   const notifications: { jobId: string; batchId?: string; offerIds: string[] }[] = [];
@@ -143,15 +143,15 @@ export async function checkPartnerReview(ctx: QueryCtx, args: PartnerApproval, s
   ]);
   if (partner?.status !== 'active' || key?.status !== 'active' || key.partnerId !== args.partnerId ||
       (key.expiresAt !== undefined && key.expiresAt <= Date.now()) || !key.scopes.includes(scope)) {
-    throw new Error('Partner permission denied');
+    throw new ConvexError('Partner permission denied');
   }
   if (!link || link.partnerId !== partner.partnerId || link.status === 'deleted' ||
       (link.requestedOfferId && link.requestedOfferId !== args.offerId) ||
-      (partner.allowedOfferIds.length && !partner.allowedOfferIds.includes(args.offerId))) throw new Error('Review or offer not found');
+      (partner.allowedOfferIds.length && !partner.allowedOfferIds.includes(args.offerId))) throw new ConvexError('Review or offer not found');
   const stat = await ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id',
     q => q.eq('jobId', args.jobId).eq('offerId', args.offerId)).unique();
-  if (link.status !== 'complete') throw new Error('A completed review is required');
-  if (!stat || stat.deletedAt !== undefined || stat.status !== 'complete' || !stat.resultStatus) throw new Error('Review or offer not found');
+  if (link.status !== 'complete') throw new ConvexError('A completed review is required');
+  if (!stat || stat.deletedAt !== undefined || stat.status !== 'complete' || !stat.resultStatus) throw new ConvexError('Review or offer not found');
   return { stat, link };
 }
 

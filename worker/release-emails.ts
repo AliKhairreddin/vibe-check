@@ -47,7 +47,7 @@ async function mutation<T>(env: Env, name: string, args: Record<string, unknown>
   } catch {
     throw storageFailure(name, args, 'transport');
   }
-  let data: { status?: string; value?: T; errorMessage?: string } | null;
+  let data: { status?: string; value?: T; errorMessage?: string; errorData?: unknown } | null;
   try { data = await response.json(); }
   catch { throw storageFailure(name, args, 'invalid_response', response.status); }
   if (response.ok && data?.status === 'success' && 'value' in data) return data.value as T;
@@ -55,7 +55,7 @@ async function mutation<T>(env: Env, name: string, args: Record<string, unknown>
   // Convex function failures can use a non-2xx status. Preserve known validation
   // messages before turning unexpected failures into a service error.
   for (const message of ['Partner permission denied', 'Review or offer not found', 'A completed review is required', 'Email unavailable', 'Preview expired. Create a fresh email preview', 'A selected link is no longer available. Create a fresh email preview', 'A selected creative is no longer released']) {
-    if (errorMessage?.includes(message)) throw new Error(message);
+    if (data?.errorData === message || errorMessage?.includes(message)) throw new Error(message);
   }
   throw storageFailure(name, args, data?.status === 'error' ? 'function' : 'http', response.status, errorMessage);
 }
