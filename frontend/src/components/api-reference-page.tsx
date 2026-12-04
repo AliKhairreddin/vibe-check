@@ -419,6 +419,7 @@ const endpoints: Endpoint[] = [
     description: 'Return owned or authorized offer history with vertical, batch_id, overall_status, summary, finding_count, preview findings, and media links. Shared history can select auto or home; omit vertical for both. Keep filters unchanged when following a cursor.',
     scope: 'history:read',
     fields: [
+      { name: 'updated_after', label: 'Updated since (Unix ms)', location: 'query', placeholder: 'First page sync_started_at', description: 'Inclusive. Requires a shared offer ID.' },
       { name: 'offer_id', label: 'Shared offer ID', location: 'query', placeholder: 'acp', description: 'Optional. Requires shared internal history access for this offer.' },
       { name: 'vertical', label: 'Creative vertical', location: 'query', placeholder: 'home-insurance', description: 'Optional vertical ID, such as auto-insurance, home-insurance, solar, or a custom vertical ID returned on a review. Requires offer_id. Omit for all verticals; reset the cursor when changing vertical.' },
       ...paginationFields,
@@ -450,7 +451,7 @@ const endpoints: Endpoint[] = [
   },
   {
     id: 'advertiser-decision', group: 'reviews-results', method: 'GET', path: '/api/v1/reviews/{job_id}/approval',
-    title: 'Read advertiser decision', description: 'Returns pending, approved or disapproved for this advertiser, plus the original external ID.',
+    title: 'Read advertiser decision', description: 'Read the decision, reviewer login, notes, reason and automated colour for an owned or shared review.',
     scope: 'reviews:read', fields: [jobIdField,
       { name: 'offer_id', label: 'Advertiser offer ID', location: 'query', required: true, placeholder: 'kissterra' }],
   },

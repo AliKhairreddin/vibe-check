@@ -105,9 +105,22 @@ function publicPartner(partner: {
 
 type ReviewOfferStat = Doc<"reviewOfferStats">;
 
-function publicResultStatus(status: ReviewOfferStat["resultStatus"]) {
+export function publicResultStatus(status: ReviewOfferStat["resultStatus"]) {
   if (status === "amber" || status === "orange") return "yellow";
   return status ?? null;
+}
+
+export async function advertiserDecisionFields(ctx: QueryCtx, stat?: ReviewOfferStat) {
+  const released = Boolean(stat && !stat.withheld && stat.deletedAt === undefined);
+  const row = released && stat ? await ctx.db.query("clientReviewDecisions")
+    .withIndex("by_client_id_and_offer_id_and_job_id", q => q.eq("clientId", stat.offerId).eq("offerId", stat.offerId).eq("jobId", stat.jobId))
+    .unique() : null;
+  return {
+    released, offer_id: stat?.offerId ?? null,
+    decision: row?.decision ?? "pending" as const,
+    decided_at: row?.decidedAt ?? null, reviewer: row?.reviewer ?? null,
+    feedback_note: row?.feedbackNote ?? null, feedback_reason: row?.feedbackReason ?? null,
+  };
 }
 
 function defaultResultSummary(status: "green" | "yellow" | "red") {
@@ -1050,7 +1063,10 @@ export const listReviews = query({
           .unique(),
         offerStatsForJob(ctx, link.jobId),
       ]);
-      return publicReview(link, review, stats);
+      const item = publicReview(link, review, stats);
+      const stat = stats.find(row => row.offerId === (link.requestedOfferId ?? item.primary_offer_id)) ?? stats[0];
+      const current = item.status === "deleted" ? undefined : stat;
+      return { ...item, ...await advertiserDecisionFields(ctx, current), updated_at: Math.max(item.updated_at, current?.updatedAt ?? 0) };
     }));
     return { ...result, page };
   },
@@ -1063,6 +1079,7 @@ export const listSharedOfferReviews = query({
     partnerId: v.string(),
     secret: v.string(),
     vertical: v.optional(v.string()),
+    updatedAfter: v.optional(v.number()),
   },
   returns: v.any(),
   handler: async (ctx, args) => {
@@ -1080,13 +1097,22 @@ export const listSharedOfferReviews = query({
     }
     // Filter before pagination so unrelated verticals cannot consume the page.
     // syncReviewOfferStats and its existing backfill maintain the stored vertical.
-    const reviews = args.vertical
-      ? ctx.db.query("reviewOfferStats").withIndex("by_offer_deleted_withheld_vertical_status_created", (q) =>
-          q.eq("offerId", args.offerId).eq("deletedAt", undefined).eq("withheld", undefined).eq("vertical", args.vertical)
-        )
-      : ctx.db.query("reviewOfferStats").withIndex("by_offer_deleted_withheld_status_created", (q) =>
-          q.eq("offerId", args.offerId).eq("deletedAt", undefined).eq("withheld", undefined)
-        );
+    const table = ctx.db.query("reviewOfferStats");
+    let reviews;
+    if (args.updatedAfter !== undefined) {
+      const since = args.updatedAfter;
+      reviews = args.vertical
+        ? table.withIndex("by_offer_visibility_vertical_updated", q => q.eq("offerId", args.offerId).eq("deletedAt", undefined).eq("withheld", undefined).eq("vertical", args.vertical).gte("updatedAt", since))
+        : table.withIndex("by_offer_visibility_updated", q => q.eq("offerId", args.offerId).eq("deletedAt", undefined).eq("withheld", undefined).gte("updatedAt", since));
+    } else {
+      reviews = args.vertical
+        ? table.withIndex("by_offer_deleted_withheld_vertical_status_created", (q) =>
+            q.eq("offerId", args.offerId).eq("deletedAt", undefined).eq("withheld", undefined).eq("vertical", args.vertical)
+          )
+        : table.withIndex("by_offer_deleted_withheld_status_created", (q) =>
+            q.eq("offerId", args.offerId).eq("deletedAt", undefined).eq("withheld", undefined)
+          );
+    }
     const result = await reviews.order("desc").paginate(args.paginationOpts);
     const page = await Promise.all(result.page.map(async (stat) => {
       const review = await ctx.db
@@ -1094,10 +1120,10 @@ export const listSharedOfferReviews = query({
         .withIndex("by_job_id", (q) => q.eq("jobId", stat.jobId))
         .unique();
       return review && review.deletedAt === undefined
-        ? publicSharedReview(review, [args.offerId], [stat])
+        ? { ...publicSharedReview(review, [args.offerId], [stat]), ...await advertiserDecisionFields(ctx, stat), updated_at: stat.updatedAt }
         : null;
     }));
-    return { ...result, page: page.filter((review) => review !== null) };
+    return { ...result, page: page.filter((review) => review !== null), sync_started_at: Date.now() };
   },
 });
 

@@ -789,6 +789,7 @@ def list_api_reviews(
     cursor: str | None,
     offer_id: str | None = None,
     vertical: ReviewVertical | None = None,
+    updated_after: int | None = None,
 ) -> dict[str, Any]:
     if vertical is not None and not offer_id:
         raise ValueError('The vertical filter requires a shared offer_id.')
@@ -801,10 +802,13 @@ def list_api_reviews(
         args['offerId'] = offer_id
     if vertical is not None:
         args['vertical'] = vertical
+    if updated_after is not None:
+        args['updatedAfter'] = updated_after
     value = _convex_call('query', function_name, args)
     if not isinstance(value, dict):
         raise RuntimeError('Partner API storage returned an invalid review page.')
     return {
+        **({'sync_started_at': value['sync_started_at']} if 'sync_started_at' in value else {}),
         'data': value.get('page', []),
         'has_more': not bool(value.get('isDone')),
         'next_cursor': None if value.get('isDone') else value.get('continueCursor'),

@@ -200,6 +200,7 @@ async function archiveDecision(
     ...(decision.aiStatus ? { aiStatus: decision.aiStatus } : {}),
     ...(decision.aiSummary ? { aiSummary: decision.aiSummary } : {}),
     ...(decision.learningFindings ? { learningFindings: decision.learningFindings } : {}),
+    ...(decision.reviewer ? { reviewer: decision.reviewer } : {}),
     archivedAt,
     clientId: decision.clientId,
     decidedAt: decision.decidedAt,
@@ -516,6 +517,7 @@ export const decide = mutation({
     clientId: v.string(),
     offerId: v.string(),
     jobId: v.string(),
+    reviewer: v.optional(v.string()),
     decision: decisionValueValidator,
     feedbackNote: v.optional(v.string()),
     feedbackReason: v.optional(feedbackReasonValidator),
@@ -587,6 +589,7 @@ export const decide = mutation({
       learningFindings: findings.slice(0, 25).map(item => { const finding = objectValue(item); return { source: String(finding?.source ?? ''), evidence: String(finding?.evidence ?? '').slice(0, 300), policy_reason: String(finding?.policy_reason ?? '').slice(0, 300) }; }),
       aiStatus,
       aiSummary: preview.summary,
+      ...(args.reviewer ? { reviewer: args.reviewer } : {}),
       decidedAt: now,
       decision: args.decision,
       jobId: args.jobId,
@@ -609,6 +612,7 @@ export const decide = mutation({
     } else {
       await ctx.db.insert("clientReviewDecisions", { ...value, createdAt: now });
     }
+    await ctx.db.patch(stat._id, { updatedAt: now });
     await enqueueLearning(ctx, args.offerId, Boolean(existing));
     await queueDecisionNotification(ctx, args.jobId, args.offerId);
     if (existing?.decision !== args.decision) await queueStatusSync(ctx, args.jobId, args.offerId, args.decision);
@@ -692,8 +696,10 @@ export const clearDecision = mutation({
       )
       .unique();
     if (!existing) return { cleared: false };
-    await archiveDecision(ctx, existing, Date.now());
+    const now = Date.now();
+    await archiveDecision(ctx, existing, now);
     await ctx.db.delete(existing._id);
+    await ctx.db.patch(stat._id, { updatedAt: now });
     await enqueueLearning(ctx, args.offerId, true);
     await queueDecisionNotification(ctx, args.jobId, args.offerId);
     await queueStatusSync(ctx, args.jobId, args.offerId, 'pending');

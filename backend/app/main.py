@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import quote
 import httpx
 from pypdf.errors import PdfReadError
-from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException, Request
+from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException, Query, Request
 from .partner_cors import PartnerCORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.openapi.utils import get_openapi
@@ -1611,7 +1611,8 @@ def decide_client_review(
     workspaces.require_submission(request, client_id, job_id)
     if not JOB_ID_PATTERN.fullmatch(job_id):
         raise HTTPException(404, 'Review not found.')
-    if authenticate_client(request)['role'] == 'publisher':
+    session = authenticate_client(request)
+    if session['role'] == 'publisher':
         raise HTTPException(403, 'Only the advertiser can make approval decisions.')
     if payload.decision == 'pending':
         try:
@@ -1629,6 +1630,7 @@ def decide_client_review(
             payload.feedback_note,
             payload.feedback_scope,
             payload.finding_index,
+            reviewer=session['username'],
         )
     except FileNotFoundError:
         raise HTTPException(404, 'Review not found.') from None
@@ -2583,12 +2585,14 @@ async def partner_review_history(
     cursor:str|None=None,
     offer_id:str|None=None,
     vertical:ReviewVertical|None=None,
+    updated_after:int|None=Query(None, ge=0, le=9007199254740991),
 ):
     """List reviews; with offer_id, optionally filter by a catalog or custom vertical ID.
 
     Omit vertical to include all verticals. Returned reviews include vertical and
     nullable batch_id; only reviews released to the authorized shared offer are listed.
-    Keep offer_id and vertical unchanged while following a pagination cursor.
+    updated_after includes changes at or after a Unix millisecond timestamp.
+    Keep the offer, vertical and timestamp unchanged while following a pagination cursor.
     """
     principal=await require_api_principal(request,'history:read')
     normalized_offer_id=(offer_id or '').strip().lower()
@@ -2599,6 +2603,8 @@ async def partner_review_history(
             raise HTTPException(403,'This API partner cannot read shared history for that offer.')
     if vertical is not None and offer_id is None:
         raise HTTPException(400,'The vertical filter requires a shared offer_id.')
+    if updated_after is not None and offer_id is None:
+        raise HTTPException(400,'The updated_after filter requires a shared offer_id.')
     try:
         return await asyncio.to_thread(
             list_api_reviews,
@@ -2607,6 +2613,7 @@ async def partner_review_history(
             cursor=cursor,
             offer_id=normalized_offer_id or None,
             **({'vertical':vertical} if vertical is not None else {}),
+            **({'updated_after':updated_after} if updated_after is not None else {}),
         )
     except Exception as exc:
         raise partner_storage_error(exc) from None

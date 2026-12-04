@@ -46,6 +46,14 @@ class Decision(BaseModel):
     released: bool
     decision: Literal['pending', 'approved', 'disapproved']
     decided_at: int | None
+    reviewer: str | None
+    feedback_note: str | None
+    feedback_reason: str | None
+    file_name: str
+    overall_status: Literal['green', 'yellow', 'red'] | None
+    batch_id: str | None
+    created_at: int
+    updated_at: int
 
 
 def register(app):
@@ -55,6 +63,7 @@ def register(app):
         principal = await require_api_principal(request, scope)
         if not JOB_ID_PATTERN.fullmatch(job_id) or (
             principal.allowed_offer_ids and offer_id not in principal.allowed_offer_ids
+            and not (scope == 'reviews:read' and offer_id in principal.shared_review_offer_ids)
         ):
             raise HTTPException(404, 'Review or offer not found')
         return {'partnerId': principal.partner_id, 'keyId': principal.api_key_id, 'jobId': job_id, 'offerId': offer_id}
@@ -82,7 +91,7 @@ def register(app):
 
     @app.get('/api/v1/reviews/{job_id}/approval', response_model=Decision)
     async def approval(job_id: str, offer_id: str, request: Request):
-        """Get the advertiser's current decision on a completed creative, including resets to pending."""
+        """Read the advertiser decision on an owned creative or a review released to a shared offer."""
         args = await access(request, job_id, offer_id, 'reviews:read')
         return await call('query', 'reviewReleases:partnerDecision', args)
 

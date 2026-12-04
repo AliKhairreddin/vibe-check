@@ -1188,6 +1188,7 @@ def set_client_review_decision(
     feedback_note:str='',
     feedback_scope:str|None=None,
     finding_index:int|None=None,
+    reviewer:str|None=None,
 )->dict[str, Any]:
     if decision not in {'approved','disapproved'}:
         raise ValueError('Decision must be approved or disapproved.')
@@ -1202,6 +1203,8 @@ def set_client_review_decision(
         'jobId':job_id,
         'decision':decision,
     }
+    if reviewer:
+        args['reviewer']=reviewer
     if feedback_scope is not None:
         args['feedbackScope']=feedback_scope
     if finding_index is not None:
@@ -1252,6 +1255,8 @@ def set_client_review_decision(
         'jobId':job_id,
         'offerId':offer_id,
     }
+    if reviewer:
+        value['reviewer']=reviewer
     if feedback_scope is not None:
         value['feedbackScope']=feedback_scope
     if finding_index is not None:

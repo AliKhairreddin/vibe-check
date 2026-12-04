@@ -164,6 +164,7 @@ export default defineSchema({
     .index("by_job_id", ["jobId"])
     .index("by_started_at", ["startedAt"]),
   clientReviewDecisions: defineTable({
+    reviewer: v.optional(v.string()),
     ...feedbackFields,
     learningFindings: v.optional(v.any()),
     aiFindings: v.optional(v.array(v.string())),
@@ -195,6 +196,7 @@ export default defineSchema({
     .index("by_job_id", ["jobId"])
     .index("by_offer_id_and_decided_at", ["offerId", "decidedAt"]),
   clientReviewDecisionHistory: defineTable({
+    reviewer: v.optional(v.string()),
     ...feedbackFields,
     learningFindings: v.optional(v.any()),
     aiFindings: v.optional(v.array(v.string())),
@@ -386,6 +388,8 @@ export default defineSchema({
     updatedAt: v.number(),
     vertical: v.optional(v.string()),
   })
+    .index("by_offer_visibility_updated", ["offerId", "deletedAt", "withheld", "updatedAt"])
+    .index("by_offer_visibility_vertical_updated", ["offerId", "deletedAt", "withheld", "vertical", "updatedAt"])
     .index("by_offer_deleted_withheld_status_created", ["offerId", "deletedAt", "withheld", "status", "createdAt"])
     .index("by_offer_deleted_withheld_vertical_status_created", ["offerId", "deletedAt", "withheld", "vertical", "status", "createdAt"])
     .index("by_offer_id_deleted_at", ["offerId", "deletedAt"])

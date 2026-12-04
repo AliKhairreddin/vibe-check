@@ -93,6 +93,14 @@ API partner or external publisher, with pagination scoped to that submitter.
 Which offer is evaluated and who later reads a shared report do not change its
 source. Partner and publisher access permissions remain independent of this admin view.
 
+## Shared advertiser decisions
+
+Use the existing partner key with `GET /reviews?offer_id=kissterra` for all reviews released to Kissterra, including portal and Buddy submissions. The unfiltered `GET /reviews` continues to list the key’s own submissions. For one row use `GET /reviews/{review_id}/approval?offer_id=kissterra`. Shared access is read-only and follows the advertiser’s release visibility.
+
+Both responses include `file_name`, `review_id`, `offer_id`, `batch_id` (nullable), `created_at` (submission time), `overall_status` (the automated colour), `decision` (pending, approved or disapproved), `decided_at`, `reviewer`, `feedback_note`, and `feedback_reason`. Timestamps are Unix milliseconds. The reviewer is the authenticated portal login, which may be an email or a shared workspace account. Earlier decisions have no recorded reviewer. Missing attribution, feedback and decision times are null. Match the filename to a board card and save the review and offer IDs to distinguish repeat uploads.
+
+For incremental sync, fetch the full list once and save the **first page’s** `sync_started_at` after every page has been stored successfully. On the next sync pass it as `updated_after` on the same offer (and vertical, if used). The inclusive millisecond filter returns currently visible reviews changed since that time, including changed decisions and resets. Follow `next_cursor` with the same filters until `has_more` is false, then advance to that run’s first-page timestamp. Upsert by review and offer ID. Periodically reconcile against a complete list to remove retracted or deleted reviews, which drop out of the visible set. Start with a full list to capture decisions that predate change tracking.
+
 ## ACP shared-review dashboard
 
 Use the shared-history endpoint to populate ACP's creative list. The filename is display metadata, not a media identifier; always use `review_id` and the protected URLs returned by the API.
@@ -115,8 +123,7 @@ curl 'https://api.adchecked.com/api/v1/reviews?offer_id=acp&vertical=home-insura
 Using it without `offer_id` returns `400`; an unsupported category returns `422`.
 Filtering happens before pagination. Follow `next_cursor` while `has_more` is true,
 keeping `offer_id` and `vertical` unchanged; reset the cursor when changing filters.
-Only creatives released to the selected advertiser are included. If no matching
-creatives are available, the response is `{"data":[],"has_more":false,"next_cursor":null}`.
+Only creatives released to the selected advertiser are included. If no creatives match, the response has an empty `data` array, `has_more: false` and a null `next_cursor`.
 
 Each completed row includes a compact, offer-specific result preview:
 
@@ -384,7 +391,7 @@ Every access check is enforced server-side. A key receives `404` for another acc
 4. Call `POST /reviews/{review_id}/approval-email` with `{"offer_id":"kissterra","to":["reviewer@example.com"]}`, the `approval-emails:send` scope, and an `Idempotency-Key` unique to the invitation. AdChecked sends a link to the advertiser’s authenticated decision page. Reuse the same key and recipients after a timeout. A replay returns the saved delivery status. If delivery is `sending` or `uncertain`, check the original delivery before issuing another invitation. `sent` means the email provider accepted it.
 5. Poll `GET /reviews/{review_id}/approval?offer_id=kissterra` with `reviews:read` while awaiting a decision (for example, once a minute). The response includes `external_id`, `released`, `decision` and `decided_at` (Unix milliseconds or null). A client may approve, disapprove or reset to pending. Forward to your downstream tool when `released` is true and `decision` is `approved`. Deduplicate the handoff using the review and offer IDs.
 
-These routes apply to your partner account’s own submissions and entitled offers. Shared-history access alone does not grant approval workflow permissions. The release and email scopes must be explicitly granted to a key. Send the Bearer token from your server.
+Release and email apply to your partner account’s own submissions and entitled offers. The approval read also supports reviews released to an explicitly shared offer. Shared-history access alone does not grant approval workflow permissions. The release and email scopes must be explicitly granted to a key. Send the Bearer token from your server.
 
 ## Resumable uploads
 
@@ -398,7 +405,7 @@ Chunks are retryable and an already-complete chunk is accepted idempotently. Inc
 
 ## History, deletion, and retention
 
-`GET /reviews?limit=50&cursor=...` returns cursor-paginated partner-owned history when the key has `history:read`. An internal account with configured shared-history access can add `offer_id`, for example `GET /reviews?offer_id=acp&limit=50`, to list every durable admin or API review evaluated for that offer. History rows include the compact traffic-light preview and protected artifact URLs described above. Use the returned review ID with the normal status and report endpoints. On a shared multi-offer review, add `offer_id` to the result or JSON-report request to select one of the account's authorized offers.
+`GET /reviews?limit=50&cursor=...` returns cursor-paginated partner-owned history when the key has `history:read`. An internal account with configured shared-history access can add `offer_id`, for example `GET /reviews?offer_id=acp&limit=50`, to list durable reviews released to that offer across submission sources. History rows include the compact traffic-light preview and protected artifact URLs described above. Use the returned review ID with the normal status and report endpoints. On a shared multi-offer review, add `offer_id` to the result or JSON-report request to select one of the account's authorized offers.
 
 CoveragePro is authorized for shared ACP history. LemmonMaxx is authorized for shared ACP, Kissterra, Lead Economy, and Smart Financial history. These permissions are attached to the partner accounts, so existing keys inherit them without rotation as long as the key has the required read scope.
 
