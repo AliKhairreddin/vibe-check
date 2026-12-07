@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Retrieve creatives released to Kissterra, submit approval decisions, and confirm the saved result with the AdChecked API.">
+    <title>Kissterra creative approvals · AdChecked API</title>
+    <link rel="canonical" href="https://api.adchecked.com/docs/kissterra/">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../../src/index.css">
+    <style>
+      main { width: min(100%, 52rem); margin-inline: auto; padding: clamp(1.25rem, 4vw, 3rem) 1.25rem 4rem; }
+      article { display: grid; gap: 2rem; }
+      section { display: grid; gap: .75rem; scroll-margin-top: 1.5rem; }
+      h2 { font-size: 1.4rem; font-weight: 600; letter-spacing: -.025em; }
+      p, dd { line-height: 1.65; overflow-wrap: anywhere; }
+      p code, dd code { font-size: .9em; }
+      pre { border: 1px solid var(--border); background: var(--card); padding: 1rem; border-radius: var(--radius); font-size: .85rem; line-height: 1.6; overflow-x: auto; }
+      article, section { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+      dl { display: grid; grid-template-columns: auto 1fr; gap: .5rem 1rem; }
+      dt { font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <header class="border-b bg-card">
+      <div class="mx-auto flex max-w-[52rem] items-center justify-between gap-4 px-5 py-4">
+        <div class="flex items-center gap-2 font-semibold"><img src="/favicon.svg" alt="" width="24" height="24">AdChecked API</div>
+        <a class="text-sm underline underline-offset-4" href="/api/v1/openapi.json">OpenAPI schema</a>
+      </div>
+    </header>
+    <main>
+      <article>
+        <header>
+          <h1 class="mb-3 text-3xl font-semibold tracking-tight sm:text-4xl">Kissterra creative approvals</h1>
+          <p>Retrieve creatives released to Kissterra and send back your approval or rejection. Both the Kissterra portal and the AdChecked team’s dashboard show the decision and feedback you submit.</p>
+          <nav aria-label="On this page" class="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm underline underline-offset-4">
+            <a href="#connect">Connect</a>
+            <a href="#creatives">Get creatives</a>
+            <a href="#submit-a-decision-as-kissterra">Submit a decision</a>
+            <a href="#confirm">Confirm the result</a>
+          </nav>
+        </header>
+        <section id="connect">
+          <h2>Connect your server</h2>
+          <p>Store the production key supplied privately by AdChecked in your server’s secret manager as <code>ADCHECKED_API_KEY</code>. Use it in the Bearer header on every API request. This example returns the account name and the key’s permissions.</p>
+          <pre><code>BASE=https://api.adchecked.com/api/v1
+curl --fail-with-body "$BASE/me" \
+  -H "Authorization: Bearer $ADCHECKED_API_KEY"</code></pre>
+        </section>
+        <section id="creatives">
+          <h2>Get creatives released to Kissterra</h2>
+          <pre><code>curl --fail-with-body "$BASE/reviews?offer_id=kissterra&amp;limit=50" \
+  -H "Authorization: Bearer $ADCHECKED_API_KEY"</code></pre>
+          <p>Use <code>review_id</code> to identify each creative, including repeat uploads with the same filename. A <code>decision</code> of <code>pending</code> means Kissterra has yet to decide. The separate <code>overall_status</code> field gives AdChecked’s automated green, yellow, or red result.</p>
+          <p>When <code>media_url</code> is present, append that path to <code>https://api.adchecked.com</code> and fetch it with the same Bearer header. A null value means the API has no downloadable media for that row.</p>
+          <p>While <code>has_more</code> is true, pass <code>next_cursor</code> as <code>cursor</code> with the same filters. After storing all pages, keep the first page’s <code>sync_started_at</code> and pass it as <code>updated_after</code> on the next sync. Periodically fetch the full list to reconcile withdrawn creatives.</p>
+        </section>
+        <section id="submit-a-decision-as-kissterra">
+          <h2>Submit a decision as Kissterra</h2>
+          <p>Set <code>REVIEW_ID</code> to the ID from the list. Send <code>approved</code> or <code>disapproved</code> for a completed creative released to Kissterra. The key needs <code>approvals:write:kissterra</code> and the account needs shared Kissterra history.</p>
+          <h3 class="font-semibold">Approve</h3>
+          <pre><code>curl --fail-with-body -X PUT "$BASE/reviews/$REVIEW_ID/approval" \
+  -H "Authorization: Bearer $ADCHECKED_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"offer_id":"kissterra","decision":"approved"}'</code></pre>
+          <h3 class="font-semibold">Reject with feedback</h3>
+          <pre><code>curl --fail-with-body -X PUT "$BASE/reviews/$REVIEW_ID/approval" \
+  -H "Authorization: Bearer $ADCHECKED_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"offer_id":"kissterra","decision":"disapproved",
+    "feedback_reason":"partner_preference",
+    "feedback_note":"Please remove the price claim."}'</code></pre>
+          <p>Include <code>feedback_reason</code> when approving a red result or rejecting a green result. Yellow allows either decision. For <code>false_positive</code>, <code>confirmed_issue</code>, <code>missed_policy_issue</code>, or <code>partner_preference</code>, include a note with at least three characters after trimming whitespace. For <code>one_off_exception</code> or <code>business_decision</code>, the note is optional. Notes accept up to 1,000 characters.</p>
+          <p>Optional fields include <code>feedback_scope</code> (<code>this_creative</code> or <code>similar_creatives</code>) and <code>finding_index</code> (the zero-based index of an existing finding, from 0 to 24).</p>
+        </section>
+        <section id="confirm">
+          <h2>Confirm the result</h2>
+          <p>A successful write returns HTTP 200 with the saved <code>decision</code>, <code>reviewer</code>, <code>decided_at</code> in Unix milliseconds, and feedback. Repeating identical decision and feedback preserves the timestamp and attribution. Both the portal and API can update a decision. If a write times out, read the current decision before resending.</p>
+          <pre><code>curl --fail-with-body "$BASE/reviews/$REVIEW_ID/approval?offer_id=kissterra" \
+  -H "Authorization: Bearer $ADCHECKED_API_KEY"</code></pre>
+          <dl>
+            <dt>401</dt><dd>Check that you supplied an active key in the Authorization header.</dd>
+            <dt>403</dt><dd>Check the key’s permissions and the account’s offer access.</dd>
+            <dt>404</dt><dd>Refresh the list and confirm the review is available to Kissterra.</dd>
+            <dt>422</dt><dd>Read <code>detail</code> and correct the decision or feedback.</dd>
+            <dt>503</dt><dd>Read the current decision and retry with backoff if needed.</dd>
+          </dl>
+        </section>
+      </article>
+    </main>
+  </body>
+</html>

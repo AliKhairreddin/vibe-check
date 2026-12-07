@@ -10,13 +10,12 @@ Production base URL:
 https://api.adchecked.com/api/v1
 ```
 
-Human-facing documentation uses one hub on the branded application domain:
+Kissterra's public integration guide and the API schema are available without signing in. The admin console also includes developer tools.
 
-- Developer guide: `https://admin.adchecked.com/developers/api?view=guide`
-- Interactive request console: `https://admin.adchecked.com/developers/api?view=reference`
+- [Public Kissterra creative approval guide](https://api.adchecked.com/docs/kissterra/)
+- Admin developer guide: `https://admin.adchecked.com/developers/api?view=guide`
+- Admin interactive request console: `https://admin.adchecked.com/developers/api?view=reference`
 - Machine-readable schema: `https://api.adchecked.com/api/v1/openapi.json`
-
-The dedicated API hostname remains the server-to-server base so machine traffic stays separate from the browser application and admin console.
 
 An administrator creates an account in **Settings → API access**, chooses offer access and limits, and issues one or more API keys. Internal accounts can also receive explicit **Shared internal review history** access for selected offers. The full key is shown once. Store it only in the integrating service's secret manager and send it on every request:
 
@@ -103,6 +102,8 @@ Both responses include `file_name`, `review_id`, `offer_id`, `batch_id` (nullabl
 For incremental sync, fetch the full list once and save the **first page’s** `sync_started_at` after every page has been stored successfully. On the next sync pass it as `updated_after` on the same offer (and vertical, if used). The inclusive millisecond filter returns currently visible reviews changed since that time, including changed decisions and resets. Follow `next_cursor` with the same filters until `has_more` is false, then advance to that run’s first-page timestamp. Upsert by review and offer ID. Periodically reconcile against a complete list to remove retracted or deleted reviews, which drop out of the visible set. Start with a full list to capture decisions that predate change tracking.
 
 ### Submit a decision as Kissterra
+
+The [Kissterra integration guide](https://api.adchecked.com/docs/kissterra/#submit-a-decision-as-kissterra) includes approval and rejection examples.
 
 Use the review ID from `GET /reviews?offer_id=kissterra`. Retrieve its `media_url` with the same Bearer key when present. After checking the creative, send one decision to AdChecked:
 

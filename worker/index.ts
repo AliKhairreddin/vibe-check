@@ -600,6 +600,9 @@ export default {
     }
 
     if (surface === "api") {
+      if (url.pathname === "/docs/kissterra" || url.pathname === "/docs/kissterra/" || isStaticAssetPath(url.pathname)) {
+        return secureResponse(await env.ASSETS.fetch(request), surface);
+      }
       return secureResponse(redirectResponse(new URL("/developers/api", ADMIN_ORIGIN)), surface);
     }
 
