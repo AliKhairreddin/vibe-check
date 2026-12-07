@@ -33,7 +33,7 @@ DEFAULT_API_SCOPES = (
     'scans:write',
     'scans:read',
 )
-API_SCOPES = (*DEFAULT_API_SCOPES, 'reviews:delete', 'reviews:release', 'approval-emails:send')
+API_SCOPES = (*DEFAULT_API_SCOPES, 'reviews:delete', 'reviews:release', 'approval-emails:send', 'approvals:write:kissterra')
 PARTNER_ID_PREFIX = 'partner_'
 KEY_ID_PREFIX = 'key_'
 MAX_EVIDENCE_BUNDLE_BYTES = 750_000

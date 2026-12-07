@@ -72,6 +72,7 @@ const SCOPE_LABELS: Record<ApiScope, { label: string; description: string }> = {
   'reports:download': { label: 'Download reports', description: 'Download report JSON and PDFs.' },
   'scans:write': { label: 'Submit live scans', description: 'Hash observed ad media and queue reviews only when content changes.' },
   'scans:read': { label: 'Read live scans', description: 'Read this partner’s current ad fingerprints and observation history.' },
+  'approvals:write:kissterra': { label: 'Decide as Kissterra', description: 'Record advertiser decisions on creatives released to Kissterra. Requires shared Kissterra history.' },
   'reviews:release': { label: 'Release creatives', description: 'Release owned reviews to the selected advertiser.' },
   'approval-emails:send': { label: 'Send approval emails', description: 'Invite advertisers to decide on released creatives.' },
   'reviews:delete': { label: 'Delete reviews', description: 'Permanently remove owned terminal reviews.' },

@@ -88,3 +88,60 @@ def test_partner_approval_lifecycle():
             assert reset['decision'] == 'pending' and reset['reviewer'] is None and reset['feedback_note'] is None
             assert (await decision())['decision'] == 'pending'
     asyncio.run(verify())
+
+
+def test_kissterra_api_decisions_appear_in_both_dashboards():
+    offer = 'kissterra'
+    scope = 'approvals:write:kissterra'
+    advertiser = api.create_api_partner(api.ApiPartnerInput(name='Kissterra test', shared_review_offer_ids=[offer]))
+    submitter = api.create_api_partner(api.ApiPartnerInput(name='Submitter', allowed_offer_ids=[offer]))
+    def issue(account, scopes):
+        return api.issue_api_key(account['partner_id'], api.ApiKeyInput(name='Integration', scopes=scopes))
+    writer = issue(advertiser, [scope, 'reviews:read'])
+    reader = issue(advertiser, ['reviews:read'])
+    unentitled = issue(submitter, [scope])
+    job = uuid4().hex
+    storage.set_status(job, JobStatus.complete, 100, file_name='Kissterra test.png', offer_ids=[offer], primary_offer_id=offer)
+    storage.set_report(job, {'offer_id': offer, 'overall_status': 'green', 'summary': 'Reviewed', 'findings': []})
+
+    async def verify():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            url = f'/api/v1/reviews/{job}/approval'
+            async def put(key, decision='approved', **fields):
+                body = {'offer_id': offer, 'decision': decision, **fields}
+                return await client.put(url, json=body, headers={'Authorization': 'Bearer ' + key['token']})
+
+            assert (await put(writer)).status_code == 404
+            storage._convex_call('mutation', 'reviewReleases:release', {
+                'jobIds': [job], 'offerIds': [offer], 'confirmed': True, 'releasedBy': 'test',
+            })
+            assert (await put(reader)).status_code == 403
+            assert (await put(unentitled)).status_code == 403
+            assert (await put(writer, offer_id='acp')).status_code == 422
+            assert (await put(writer, reviewer='someone else')).status_code == 422
+            approved = await put(writer)
+            assert approved.status_code == 200, approved.text
+            assert approved.json()['decision'] == 'approved'
+            assert approved.json()['reviewer'] == f"Kissterra API ({writer['key_id']})"
+            assert (await put(writer)).json() == approved.json()
+            assert (await put(writer, 'disapproved')).status_code == 422
+            assert (await put(writer, 'disapproved', feedback_reason='partner_preference')).status_code == 422
+            assert storage.get_report(job)['client_decisions'][0]['decision'] == 'approved'
+
+            feedback = {'feedback_reason': 'partner_preference', 'feedback_note': 'Remove the price claim.'}
+            rejected = await put(writer, 'disapproved', **feedback)
+            assert rejected.status_code == 200, rejected.text
+            receipt = rejected.json()
+            admin = storage.get_report(job)['client_decisions'][0]
+            portal = storage.get_client_review_detail(offer, offer, job)['review']
+            assert receipt['decision'] == admin['decision'] == portal['decision']['decision'] == 'disapproved'
+            assert receipt['decided_at'] == admin['decided_at'] == portal['decision']['decidedAt']
+            assert admin['feedback_note'] == portal['decision']['feedbackNote'] == feedback['feedback_note']
+            assert portal['previousDecision']['decision'] == 'approved'
+            assert portal['effectiveStatus'] == 'red'
+            storage.set_client_review_decision(offer, offer, job, 'approved', reviewer='portal-user')
+            latest = await client.get(url, params={'offer_id': offer}, headers={'Authorization': 'Bearer ' + reader['token']})
+            assert latest.json()['decision'] == 'approved' and latest.json()['reviewer'] == 'portal-user'
+            api.revoke_api_key(advertiser['partner_id'], writer['key_id'])
+            assert (await put(writer)).status_code == 401
+    asyncio.run(verify())

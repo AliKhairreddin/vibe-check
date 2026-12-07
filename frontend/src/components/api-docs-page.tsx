@@ -24,7 +24,7 @@ import {
 } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
 
-type Method = 'GET' | 'POST';
+type Method = 'GET' | 'POST' | 'PUT';
 const API_BASE_URL = 'https://api.adchecked.com/api/v1';
 
 const endpoints: Array<{
@@ -107,7 +107,11 @@ const endpoints: Array<{
   },
   {
     method: 'GET', path: '/reviews/{review_id}/approval?offer_id=kissterra', scope: 'reviews:read', title: 'Read client approval',
-    description: 'Read the current human decision for the creative and offer. Forward to downstream tools when decision is approved.',
+    description: 'Read the current advertiser decision for the creative and offer. Forward to downstream tools when decision is approved.',
+  },
+  {
+    method: 'PUT', path: '/reviews/{review_id}/approval', scope: 'approvals:write:kissterra', title: 'Submit Kissterra’s decision',
+    description: 'Send offer_id=kissterra and decision=approved or disapproved for a released creative. Both dashboards show the decision. Include feedback_reason when overriding a green or red result.',
   },
   {
     description: 'Return the complete offer-specific compliance report once processing finishes.',
@@ -179,7 +183,7 @@ function CodeBlock({ code, label = 'Shell' }: { code: string; label?: string }) 
 
 function MethodBadge({ method }: { method: Method }) {
   return (
-    <Badge variant={method === 'POST' ? 'default' : 'secondary'} className="font-mono">
+    <Badge variant={method === 'GET' ? 'secondary' : 'default'} className="font-mono">
       {method}
     </Badge>
   );

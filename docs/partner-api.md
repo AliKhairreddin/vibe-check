@@ -36,6 +36,7 @@ Keys are hashed before storage and can be independently scoped, expired, and rev
 | `scans:write` | Upload live ad media, calculate fingerprints, and create reviews when content changes |
 | `scans:read` | Read the account's current ad fingerprints and observation history |
 | `reviews:release` | Release a completed, owned creative to an entitled advertiser |
+| `approvals:write:kissterra` | Decide as Kissterra on creatives released to that advertiser. Requires shared Kissterra history and an explicit grant on the key |
 | `approval-emails:send` | Send the advertiser an approval invitation for a released creative |
 | `reviews:delete` | Permanently delete owned terminal reviews |
 
@@ -95,11 +96,30 @@ source. Partner and publisher access permissions remain independent of this admi
 
 ## Shared advertiser decisions
 
-Use the existing partner key with `GET /reviews?offer_id=kissterra` for all reviews released to Kissterra, including portal and Buddy submissions. The unfiltered `GET /reviews` continues to list the key’s own submissions. For one row use `GET /reviews/{review_id}/approval?offer_id=kissterra`. Shared access is read-only and follows the advertiser’s release visibility.
+Use a key with shared Kissterra history and `history:read` with `GET /reviews?offer_id=kissterra` for all reviews released to Kissterra, including portal and Buddy submissions. The unfiltered `GET /reviews` continues to list the key’s own submissions. For one row use `GET /reviews/{review_id}/approval?offer_id=kissterra`. Shared access is read-only and follows the advertiser’s release visibility.
 
-Both responses include `file_name`, `review_id`, `offer_id`, `batch_id` (nullable), `created_at` (submission time), `overall_status` (the automated colour), `decision` (pending, approved or disapproved), `decided_at`, `reviewer`, `feedback_note`, and `feedback_reason`. Timestamps are Unix milliseconds. The reviewer is the authenticated portal login, which may be an email or a shared workspace account. Earlier decisions have no recorded reviewer. Missing attribution, feedback and decision times are null. Match the filename to a board card and save the review and offer IDs to distinguish repeat uploads.
+Both responses include `file_name`, `review_id`, `offer_id`, `batch_id` (nullable), `created_at` (submission time), `overall_status` (the automated colour), `decision` (pending, approved or disapproved), `decided_at`, `reviewer`, `feedback_note`, and `feedback_reason`. Timestamps are Unix milliseconds. The reviewer identifies the portal login or the Kissterra API key that last changed the decision. Earlier decisions have no recorded reviewer. Missing attribution, feedback and decision times are null. Match the filename to a board card and save the review and offer IDs to distinguish repeat uploads.
 
 For incremental sync, fetch the full list once and save the **first page’s** `sync_started_at` after every page has been stored successfully. On the next sync pass it as `updated_after` on the same offer (and vertical, if used). The inclusive millisecond filter returns currently visible reviews changed since that time, including changed decisions and resets. Follow `next_cursor` with the same filters until `has_more` is false, then advance to that run’s first-page timestamp. Upsert by review and offer ID. Periodically reconcile against a complete list to remove retracted or deleted reviews, which drop out of the visible set. Start with a full list to capture decisions that predate change tracking.
+
+### Submit a decision as Kissterra
+
+Use the review ID from `GET /reviews?offer_id=kissterra`. Retrieve its `media_url` with the same Bearer key when present. After checking the creative, send one decision to AdChecked:
+
+```bash
+curl --fail-with-body -X PUT "https://api.adchecked.com/api/v1/reviews/${REVIEW_ID}/approval" \
+  -H "Authorization: Bearer ${ADCHECKED_API_KEY}" \
+  -H 'Content-Type: application/json' \
+  --data '{"offer_id":"kissterra","decision":"disapproved","feedback_reason":"partner_preference","feedback_note":"Please remove the price claim."}'
+```
+
+Use `approved` or `disapproved`. The account needs shared Kissterra history and the key needs `approvals:write:kissterra`. A completed review must be visible to Kissterra. This permission is opt-in and only applies to that advertiser. A reader such as an internal reporting tool can continue to use the shared-history and approval GET endpoints.
+
+The dashboard feedback rules apply to API decisions. Include `feedback_reason` when approving a red result or disapproving a green result. For `false_positive`, `confirmed_issue`, `missed_policy_issue`, or `partner_preference`, also send a trimmed `feedback_note` of at least three characters. For `one_off_exception` or `business_decision`, the note is optional. Notes accept up to 1,000 characters. Optionally send `feedback_scope` (`this_creative` or `similar_creatives`) and a zero-based `finding_index` for an existing finding (0–24).
+
+HTTP 200 returns the saved decision in the same format as the approval GET endpoint. Both dashboards read that decision. Repeating identical decision and feedback preserves its original timestamp and attribution. A changed decision or feedback updates the record and retains the preceding decision in its history. After an uncertain response, read the current decision before resending if someone may have edited it in the portal.
+
+A missing or invalid key returns 401, insufficient permission returns 403, an unavailable creative returns 404, and invalid feedback or unsupported decision values return 422. A 503 is temporary. Refresh from the approval GET endpoint before retrying.
 
 ## ACP shared-review dashboard
 

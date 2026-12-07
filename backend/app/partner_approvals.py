@@ -11,6 +11,7 @@ from fastapi import Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .release_emails import EmailInput
+from .review_pipeline.models import ClientReviewDecisionInput
 from .review_pipeline import storage
 
 
@@ -26,6 +27,12 @@ class ApprovalEmail(SelectedOffer):
     @classmethod
     def normalize_addresses(cls, value: list[str]) -> list[str]:
         return sorted(EmailInput.normalize_recipients(value))
+
+
+class AdvertiserDecisionInput(ClientReviewDecisionInput):
+    model_config = ConfigDict(extra='forbid')
+    offer_id: Literal['kissterra']
+    decision: Literal['approved', 'disapproved']
 
 
 class ReleaseResult(BaseModel):
@@ -63,7 +70,7 @@ def register(app):
         principal = await require_api_principal(request, scope)
         if not JOB_ID_PATTERN.fullmatch(job_id) or (
             principal.allowed_offer_ids and offer_id not in principal.allowed_offer_ids
-            and not (scope == 'reviews:read' and offer_id in principal.shared_review_offer_ids)
+            and not (scope in {'reviews:read', 'approvals:write:kissterra'} and offer_id in principal.shared_review_offer_ids)
         ):
             raise HTTPException(404, 'Review or offer not found')
         return {'partnerId': principal.partner_id, 'keyId': principal.api_key_id, 'jobId': job_id, 'offerId': offer_id}
@@ -75,6 +82,10 @@ def register(app):
                 return result
         except Exception as exc:
             for status, message in (
+                (404, 'Client review is unavailable'), (409, 'Client review result is unavailable'),
+                (422, 'Tell us why your decision differs from AdChecked'),
+                (422, 'Add a short note so AdChecked can learn the policy distinction'),
+                (422, 'Choose a finding from this review'), (422, 'Feedback note must be 1000 characters or fewer'),
                 (403, 'Partner permission denied'), (404, 'Review or offer not found'), (404, 'Creative unavailable'), (409, 'A completed review is required'),
                 (409, 'Choose offers that were evaluated for these creatives'), (409, 'Only completed creatives can be released'),
                 (409, 'Release the creative to this advertiser first'), (409, 'Idempotency-Key already used for another approval email'),
@@ -94,6 +105,21 @@ def register(app):
         """Read the advertiser decision on an owned creative or a review released to a shared offer."""
         args = await access(request, job_id, offer_id, 'reviews:read')
         return await call('query', 'reviewReleases:partnerDecision', args)
+
+    @app.put('/api/v1/reviews/{job_id}/approval', response_model=Decision)
+    async def submit_approval(job_id: str, payload: AdvertiserDecisionInput, request: Request):
+        """Record Kissterra’s decision on a released creative. Requires approvals:write:kissterra and
+        shared Kissterra history. The decision appears in both dashboards. To override red or green,
+        include feedback_reason. Policy feedback also requires a note of at least three characters."""
+        args = await access(request, job_id, payload.offer_id, 'approvals:write:kissterra')
+        args['decision'] = payload.decision
+        for field, value in [
+            ('feedbackReason', payload.feedback_reason), ('feedbackNote', payload.feedback_note),
+            ('feedbackScope', payload.feedback_scope), ('findingIndex', payload.finding_index),
+        ]:
+            if value is not None:
+                args[field] = value
+        return await call('mutation', 'reviewReleases:submitAdvertiserDecision', args)
 
     # The Worker replaces the private transport authorization with the public delivery receipt.
     @app.post('/api/v1/reviews/{job_id}/approval-email', responses={200: {'model': EmailDelivery}})

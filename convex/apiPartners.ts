@@ -13,6 +13,7 @@ const API_SCOPES = new Set([
   "reviews:create",
   "reviews:delete",
   "reviews:release",
+  "approvals:write:kissterra",
   "approval-emails:send",
   "reviews:read",
   "scans:read",

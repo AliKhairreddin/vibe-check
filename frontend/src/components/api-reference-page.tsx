@@ -416,7 +416,7 @@ const endpoints: Endpoint[] = [
     method: 'GET',
     path: '/api/v1/reviews',
     title: 'List review history',
-    description: 'Return owned or authorized offer history with vertical, batch_id, overall_status, summary, finding_count, preview findings, and media links. Shared history can select auto or home; omit vertical for both. Keep filters unchanged when following a cursor.',
+    description: 'Return owned or authorized offer history with vertical, batch_id, overall_status, summary, finding_count, preview findings, and media links. Shared history includes advertiser decisions, reviewer, feedback, and decision time. Select auto or home; omit vertical for both. Keep filters unchanged when following a cursor.',
     scope: 'history:read',
     fields: [
       { name: 'updated_after', label: 'Updated since (Unix ms)', location: 'query', placeholder: 'First page sync_started_at', description: 'Inclusive. Requires a shared offer ID.' },
@@ -451,9 +451,20 @@ const endpoints: Endpoint[] = [
   },
   {
     id: 'advertiser-decision', group: 'reviews-results', method: 'GET', path: '/api/v1/reviews/{job_id}/approval',
-    title: 'Read advertiser decision', description: 'Read the decision, reviewer login, notes, reason and automated colour for an owned or shared review.',
+    title: 'Read advertiser decision', description: 'Read the decision, reviewer identity, notes, reason and automated colour for an owned or shared review.',
     scope: 'reviews:read', fields: [jobIdField,
       { name: 'offer_id', label: 'Advertiser offer ID', location: 'query', required: true, placeholder: 'kissterra' }],
+  },
+  {
+    id: 'submit-advertiser-decision', group: 'reviews-results', method: 'PUT', path: '/api/v1/reviews/{job_id}/approval',
+    title: 'Submit Kissterra’s decision', description: 'Save a decision on a creative released to Kissterra. Both dashboards show the saved decision. Identical consecutive requests preserve the original decision time.',
+    scope: 'approvals:write:kissterra', bodyEncoding: 'json', fields: [jobIdField,
+      { name: 'offer_id', label: 'Advertiser offer ID', location: 'json', required: true, defaultValue: 'kissterra' },
+      { name: 'decision', label: 'Decision', location: 'json', required: true, placeholder: 'approved or disapproved' },
+      { name: 'feedback_reason', label: 'Reason', location: 'json', description: 'Required when approving red or disapproving green. Use false_positive, confirmed_issue, missed_policy_issue, partner_preference, one_off_exception, or business_decision.' },
+      { name: 'feedback_note', label: 'Feedback note', location: 'json', description: 'Up to 1,000 characters. The first four reason codes require at least three characters.' },
+      { name: 'feedback_scope', label: 'Feedback applies to', location: 'json', placeholder: 'this_creative or similar_creatives' },
+      { name: 'finding_index', label: 'Finding index', location: 'json', kind: 'number', description: 'Optional zero-based index of an existing finding (0–24).' }],
   },
   {
     id: 'review-result',

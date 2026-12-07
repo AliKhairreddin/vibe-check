@@ -407,6 +407,7 @@ export type ApiScope =
   | 'scans:write'
   | 'scans:read'
   | 'reviews:release'
+  | 'approvals:write:kissterra'
   | 'approval-emails:send'
   | 'reviews:delete';
 

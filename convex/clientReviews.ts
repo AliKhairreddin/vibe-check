@@ -1,6 +1,6 @@
 import { creativeText } from './creativeText.ts';
 import { mutation, query } from "./_generated/server.js";
-import { v } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
 import { classifyReviewVertical } from "./reviewVerticals.ts";
 import { enqueueLearning } from './learning.ts';
 import { feedbackFields } from './learningTypes.ts';
@@ -509,123 +509,127 @@ export const getReport = query({
   },
 });
 
+export const decisionFields = {
+  decision: decisionValueValidator,
+  feedbackReason: v.optional(feedbackReasonValidator),
+  feedbackNote: v.optional(v.string()),
+  feedbackScope: feedbackFields.feedbackScope,
+  findingIndex: feedbackFields.findingIndex,
+};
+const decisionInput = v.object({
+  ...decisionFields, clientId: v.string(), offerId: v.string(), jobId: v.string(), reviewer: v.optional(v.string()),
+});
+
 export const decide = mutation({
-  args: {
-    feedbackScope: feedbackFields.feedbackScope,
-    findingIndex: feedbackFields.findingIndex,
-    secret: v.string(),
-    clientId: v.string(),
-    offerId: v.string(),
-    jobId: v.string(),
-    reviewer: v.optional(v.string()),
-    decision: decisionValueValidator,
-    feedbackNote: v.optional(v.string()),
-    feedbackReason: v.optional(feedbackReasonValidator),
-  },
+  args: { secret: v.string(), ...decisionInput.fields },
   returns: decisionValidator,
   handler: async (ctx, args) => {
     requireSecret(args.secret);
-    const stat = await ctx.db
-      .query("reviewOfferStats")
-      .withIndex("by_job_id_and_offer_id", (q) =>
-        q.eq("jobId", args.jobId).eq("offerId", args.offerId)
-      )
-      .unique();
-    if (!stat || stat.withheld || stat.deletedAt !== undefined || stat.status !== "complete") {
-      throw new Error("Client review is unavailable");
-    }
-    const aiStatus = normalizeResultStatus(stat.resultStatus);
-    if (!aiStatus) {
-      throw new Error("Client review result is unavailable");
-    }
-    const expectedDecision = aiStatus === 'yellow' ? null : aiStatus === "red" ? "disapproved" : "approved";
-    const isOverride = expectedDecision !== null && expectedDecision !== args.decision;
-    const feedbackNote = args.feedbackNote?.trim() ?? "";
-    if (feedbackNote.length > MAX_FEEDBACK_NOTE_LENGTH) {
-      throw new Error(`Feedback note must be ${MAX_FEEDBACK_NOTE_LENGTH} characters or fewer`);
-    }
-    if (isOverride && !args.feedbackReason) {
-      throw new Error("Tell us why your decision differs from AdChecked");
-    }
-    if (
-      args.feedbackReason
-      && CALIBRATION_FEEDBACK_REASONS.has(args.feedbackReason)
-      && feedbackNote.length < 3
-    ) {
-      throw new Error("Add a short note so AdChecked can learn the policy distinction");
-    }
-    const [storedReport, review] = await Promise.all([
-      ctx.db
-        .query("reviewOfferReports")
-        .withIndex("by_job_id_offer_id", (q) =>
-          q.eq("jobId", args.jobId).eq("offerId", args.offerId)
-        )
-        .unique(),
-      ctx.db
-        .query("reviews")
-        .withIndex("by_job_id", (q) => q.eq("jobId", args.jobId))
-        .unique(),
-    ]);
-    const report = storedReport?.report ?? offerReport(review?.report, args.offerId);
-    const preview = reportPreview(report, aiStatus);
-    const fullReport = objectValue(report);
-    const findings = Array.isArray(fullReport?.findings) ? fullReport.findings : [];
-    if (args.findingIndex !== undefined && (!Number.isSafeInteger(args.findingIndex) || args.findingIndex < 0 || args.findingIndex >= findings.length)) {
-      throw new Error('Choose a finding from this review.');
-    }
-    const existing = await ctx.db
-      .query("clientReviewDecisions")
-      .withIndex("by_client_id_and_offer_id_and_job_id", (q) =>
-        q
-          .eq("clientId", args.clientId)
-          .eq("offerId", args.offerId)
-          .eq("jobId", args.jobId)
-      )
-      .unique();
-    const now = Date.now();
-    const value = {
-      clientId: args.clientId,
-      aiFindings: preview.findings,
-      learningFindings: findings.slice(0, 25).map(item => { const finding = objectValue(item); return { source: String(finding?.source ?? ''), evidence: String(finding?.evidence ?? '').slice(0, 300), policy_reason: String(finding?.policy_reason ?? '').slice(0, 300) }; }),
-      aiStatus,
-      aiSummary: preview.summary,
-      ...(args.reviewer ? { reviewer: args.reviewer } : {}),
-      decidedAt: now,
-      decision: args.decision,
-      jobId: args.jobId,
-      offerId: args.offerId,
-      updatedAt: now,
-      ...(args.feedbackScope ? { feedbackScope: args.feedbackScope } : {}),
-      ...(args.findingIndex !== undefined ? { findingIndex: args.findingIndex } : {}),
-      ...(typeof fullReport?.guideline_version === 'number' ? { guidelineVersion: fullReport.guideline_version } : {}),
-      ...(typeof fullReport?.learning_version === 'number' ? { learningVersion: fullReport.learning_version } : {}),
-      ...(feedbackNote ? { feedbackNote } : {}),
-      ...(args.feedbackReason ? { feedbackReason: args.feedbackReason } : {}),
-    };
-    const unchanged = existing && existing.decision === value.decision && existing.feedbackNote === value.feedbackNote
-      && existing.feedbackReason === value.feedbackReason && existing.feedbackScope === value.feedbackScope
-      && existing.findingIndex === value.findingIndex;
-    if (unchanged) return publicDecision(existing)!;
-    if (existing) {
-      await archiveDecision(ctx, existing, now);
-      await ctx.db.replace(existing._id, { ...value, createdAt: existing.createdAt });
-    } else {
-      await ctx.db.insert("clientReviewDecisions", { ...value, createdAt: now });
-    }
-    await ctx.db.patch(stat._id, { updatedAt: now });
-    await enqueueLearning(ctx, args.offerId, Boolean(existing));
-    await queueDecisionNotification(ctx, args.jobId, args.offerId);
-    if (existing?.decision !== args.decision) await queueStatusSync(ctx, args.jobId, args.offerId, args.decision);
-    return {
-      decidedAt: now,
-      decision: args.decision,
-      ...(feedbackNote ? { feedbackNote } : {}),
-      ...(args.feedbackReason ? { feedbackReason: args.feedbackReason } : {}),
-      ...(args.feedbackScope ? { feedbackScope: args.feedbackScope } : {}),
-      ...(args.findingIndex !== undefined ? { findingIndex: args.findingIndex } : {}),
-    };
+    return recordAdvertiserDecision(ctx, args);
   },
 });
+
+export async function recordAdvertiserDecision(ctx: MutationCtx, args: Infer<typeof decisionInput>) {
+  const stat = await ctx.db
+    .query("reviewOfferStats")
+    .withIndex("by_job_id_and_offer_id", (q) =>
+      q.eq("jobId", args.jobId).eq("offerId", args.offerId)
+    )
+    .unique();
+  if (!stat || stat.withheld || stat.deletedAt !== undefined || stat.status !== "complete") {
+    throw new ConvexError("Client review is unavailable");
+  }
+  const aiStatus = normalizeResultStatus(stat.resultStatus);
+  if (!aiStatus) {
+    throw new ConvexError("Client review result is unavailable");
+  }
+  const expectedDecision = aiStatus === 'yellow' ? null : aiStatus === "red" ? "disapproved" : "approved";
+  const isOverride = expectedDecision !== null && expectedDecision !== args.decision;
+  const feedbackNote = args.feedbackNote?.trim() ?? "";
+  if (feedbackNote.length > MAX_FEEDBACK_NOTE_LENGTH) {
+    throw new ConvexError(`Feedback note must be ${MAX_FEEDBACK_NOTE_LENGTH} characters or fewer`);
+  }
+  if (isOverride && !args.feedbackReason) {
+    throw new ConvexError("Tell us why your decision differs from AdChecked");
+  }
+  if (
+    args.feedbackReason
+    && CALIBRATION_FEEDBACK_REASONS.has(args.feedbackReason)
+    && feedbackNote.length < 3
+  ) {
+    throw new ConvexError("Add a short note so AdChecked can learn the policy distinction");
+  }
+  const [storedReport, review] = await Promise.all([
+    ctx.db
+      .query("reviewOfferReports")
+      .withIndex("by_job_id_offer_id", (q) =>
+        q.eq("jobId", args.jobId).eq("offerId", args.offerId)
+      )
+      .unique(),
+    ctx.db
+      .query("reviews")
+      .withIndex("by_job_id", (q) => q.eq("jobId", args.jobId))
+      .unique(),
+  ]);
+  const report = storedReport?.report ?? offerReport(review?.report, args.offerId);
+  const preview = reportPreview(report, aiStatus);
+  const fullReport = objectValue(report);
+  const findings = Array.isArray(fullReport?.findings) ? fullReport.findings : [];
+  if (args.findingIndex !== undefined && (!Number.isSafeInteger(args.findingIndex) || args.findingIndex < 0 || args.findingIndex >= findings.length)) {
+    throw new ConvexError('Choose a finding from this review.');
+  }
+  const existing = await ctx.db
+    .query("clientReviewDecisions")
+    .withIndex("by_client_id_and_offer_id_and_job_id", (q) =>
+      q
+        .eq("clientId", args.clientId)
+        .eq("offerId", args.offerId)
+        .eq("jobId", args.jobId)
+    )
+    .unique();
+  const now = Date.now();
+  const value = {
+    clientId: args.clientId,
+    aiFindings: preview.findings,
+    learningFindings: findings.slice(0, 25).map(item => { const finding = objectValue(item); return { source: String(finding?.source ?? ''), evidence: String(finding?.evidence ?? '').slice(0, 300), policy_reason: String(finding?.policy_reason ?? '').slice(0, 300) }; }),
+    aiStatus,
+    aiSummary: preview.summary,
+    ...(args.reviewer ? { reviewer: args.reviewer } : {}),
+    decidedAt: now,
+    decision: args.decision,
+    jobId: args.jobId,
+    offerId: args.offerId,
+    updatedAt: now,
+    ...(args.feedbackScope ? { feedbackScope: args.feedbackScope } : {}),
+    ...(args.findingIndex !== undefined ? { findingIndex: args.findingIndex } : {}),
+    ...(typeof fullReport?.guideline_version === 'number' ? { guidelineVersion: fullReport.guideline_version } : {}),
+    ...(typeof fullReport?.learning_version === 'number' ? { learningVersion: fullReport.learning_version } : {}),
+    ...(feedbackNote ? { feedbackNote } : {}),
+    ...(args.feedbackReason ? { feedbackReason: args.feedbackReason } : {}),
+  };
+  const unchanged = existing && existing.decision === value.decision && existing.feedbackNote === value.feedbackNote
+    && existing.feedbackReason === value.feedbackReason && existing.feedbackScope === value.feedbackScope
+    && existing.findingIndex === value.findingIndex;
+  if (unchanged) return publicDecision(existing)!;
+  if (existing) {
+    await archiveDecision(ctx, existing, now);
+    await ctx.db.replace(existing._id, { ...value, createdAt: existing.createdAt });
+  } else {
+    await ctx.db.insert("clientReviewDecisions", { ...value, createdAt: now });
+  }
+  await ctx.db.patch(stat._id, { updatedAt: now });
+  await enqueueLearning(ctx, args.offerId, Boolean(existing));
+  await queueDecisionNotification(ctx, args.jobId, args.offerId);
+  if (existing?.decision !== args.decision) await queueStatusSync(ctx, args.jobId, args.offerId, args.decision);
+  return {
+    decidedAt: now,
+    decision: args.decision,
+    ...(feedbackNote ? { feedbackNote } : {}),
+    ...(args.feedbackReason ? { feedbackReason: args.feedbackReason } : {}),
+    ...(args.feedbackScope ? { feedbackScope: args.feedbackScope } : {}),
+    ...(args.findingIndex !== undefined ? { findingIndex: args.findingIndex } : {}),
+  };
+}
 
 export const listCalibrationExamples = query({
   args: {

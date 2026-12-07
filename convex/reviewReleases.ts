@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import type { Doc } from "./_generated/dataModel";
 import { advertiserDecisionFields, publicResultStatus } from "./apiPartners.ts";
+import { decisionFields, recordAdvertiserDecision } from "./clientReviews.ts";
 import { syncReviewOfferStats } from "./reviews.ts";
 import { queueReleaseNotifications } from './telegramMilestones.ts';
 
@@ -172,28 +173,46 @@ export const releasePartnerReview = mutation({
   },
 });
 
+const partnerDecisionResult = v.object({
+  review_id: v.string(), offer_id: v.string(), external_id: v.union(v.string(), v.null()), released: v.boolean(),
+  decision: v.union(v.literal('approved'), v.literal('disapproved'), v.literal('pending')), decided_at: v.union(v.number(), v.null()),
+  reviewer: v.union(v.string(), v.null()), feedback_note: v.union(v.string(), v.null()), feedback_reason: v.union(v.string(), v.null()),
+  overall_status: v.union(v.literal('green'), v.literal('yellow'), v.literal('red'), v.null()),
+  file_name: v.string(), batch_id: v.union(v.string(), v.null()), created_at: v.number(), updated_at: v.number(),
+});
+
+async function readDecision(ctx: QueryCtx, args: PartnerApproval, ownerLink: Doc<'apiReviewLinks'> | null) {
+  const [stat, review] = await Promise.all([
+    ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id', q => q.eq('jobId', args.jobId).eq('offerId', args.offerId)).unique(),
+    ctx.db.query('reviews').withIndex('by_job_id', q => q.eq('jobId', args.jobId)).unique(),
+  ]);
+  if (ownerLink && ownerLink.status !== 'complete') throw new ConvexError('A completed review is required');
+  if (!stat || !review || stat.deletedAt !== undefined || review.deletedAt !== undefined ||
+      (!ownerLink && stat.withheld)) throw new ConvexError('Review or offer not found');
+  return { ...await advertiserDecisionFields(ctx, stat), offer_id: args.offerId, review_id: args.jobId,
+    external_id: ownerLink?.externalId ?? null, file_name: ownerLink?.fileName ?? review.fileName,
+    batch_id: review.batchId ?? review.apiBatchId ?? null, created_at: ownerLink?.createdAt ?? review.createdAt,
+    updated_at: stat.updatedAt, overall_status: review.reportReady ? publicResultStatus(stat.resultStatus) : null };
+}
+
 export const partnerDecision = query({
   args: partnerApprovalArgs,
-  returns: v.object({
-    review_id: v.string(), offer_id: v.string(), external_id: v.union(v.string(), v.null()), released: v.boolean(),
-    decision: v.union(v.literal('approved'), v.literal('disapproved'), v.literal('pending')), decided_at: v.union(v.number(), v.null()),
-    reviewer: v.union(v.string(), v.null()), feedback_note: v.union(v.string(), v.null()), feedback_reason: v.union(v.string(), v.null()),
-    overall_status: v.union(v.literal('green'), v.literal('yellow'), v.literal('red'), v.null()),
-    file_name: v.string(), batch_id: v.union(v.string(), v.null()), created_at: v.number(), updated_at: v.number(),
-  }),
+  returns: partnerDecisionResult,
   handler: async (ctx, args) => {
     const { ownerLink, shared } = await partnerAccess(ctx, args, 'reviews:read');
     if (!ownerLink && !shared) throw new ConvexError('Review or offer not found');
-    const [stat, review] = await Promise.all([
-      ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id', q => q.eq('jobId', args.jobId).eq('offerId', args.offerId)).unique(),
-      ctx.db.query('reviews').withIndex('by_job_id', q => q.eq('jobId', args.jobId)).unique(),
-    ]);
-    if (ownerLink && ownerLink.status !== 'complete') throw new ConvexError('A completed review is required');
-    if (!stat || !review || stat.deletedAt !== undefined || review.deletedAt !== undefined ||
-        (!ownerLink && stat.withheld)) throw new ConvexError('Review or offer not found');
-    return { ...await advertiserDecisionFields(ctx, stat), offer_id: args.offerId, review_id: args.jobId,
-      external_id: ownerLink?.externalId ?? null, file_name: ownerLink?.fileName ?? review.fileName,
-      batch_id: review.batchId ?? review.apiBatchId ?? null, created_at: ownerLink?.createdAt ?? review.createdAt,
-      updated_at: stat.updatedAt, overall_status: review.reportReady ? publicResultStatus(stat.resultStatus) : null };
+    return readDecision(ctx, args, ownerLink);
+  },
+});
+
+export const submitAdvertiserDecision = mutation({
+  args: { ...partnerApprovalArgs, ...decisionFields },
+  returns: partnerDecisionResult,
+  handler: async (ctx, args) => {
+    const { shared } = await partnerAccess(ctx, args, 'approvals:write:kissterra');
+    if (args.offerId !== 'kissterra' || !shared) throw new ConvexError('Partner permission denied');
+    await recordAdvertiserDecision(ctx, { ...args, clientId: args.offerId, reviewer: `Kissterra API (${args.keyId})` });
+    // Use advertiser visibility even if this account originally submitted the creative.
+    return readDecision(ctx, args, null);
   },
 });
