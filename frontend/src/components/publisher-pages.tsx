@@ -41,8 +41,8 @@ export function PublishersPage() {
     <Card><CardHeader><CardTitle>Add a publisher</CardTitle><CardDescription>Create a company workspace and a private setup link.</CardDescription></CardHeader><CardContent><form className="flex flex-col items-start gap-3 sm:flex-row sm:items-end" onSubmit={event => { event.preventDefault(); mutation.mutate({ action: 'create' }); }}><div className="grid w-full max-w-lg gap-2"><Label htmlFor="publisher-name">Publisher company name</Label><Input id="publisher-name" placeholder="e.g. Banana Team" minLength={2} maxLength={100} required value={name} onChange={event => setName(event.target.value)} /></div><Button type="submit" disabled={mutation.isPending || name.trim().length < 2}><Plus />Create publisher</Button></form></CardContent></Card>
     {invitation ? <InvitationResult key={invitation.invite_url} invitation={invitation} /> : null}
     {mutation.error ? <p role="alert" className="text-sm text-destructive">{mutation.error.message}</p> : null}
-    {pendingAction ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4"><p className="max-w-xl text-sm">{pendingAction.action === 'suspend' ? `Suspend ${pendingAction.name}? This signs them out and blocks uploads. Existing reviews stay available.` : `Create a new setup link for ${pendingAction.name}? Their existing login and previous setup link will stop working until they set a new password.`}</p><div className="flex gap-2"><Button variant="ghost" onClick={() => setPendingAction(null)}>Cancel</Button><Button variant="destructive" disabled={mutation.isPending} onClick={() => mutation.mutate({ action: pendingAction.action, id: pendingAction.id })}>{pendingAction.action === 'suspend' ? 'Suspend publisher' : 'Reset publisher login'}</Button></div></div> : null}
-    {query.isLoading ? <p>Loading publishers…</p> : query.error ? <p role="alert" className="text-destructive">{query.error.message}</p> : !query.data?.length ? <div className="rounded-xl border border-dashed p-10 text-center"><Users className="mx-auto mb-3 text-muted-foreground" /><p className="font-medium">Your publisher network starts here</p><p className="mt-2 text-sm text-muted-foreground">Add the first team to give them a place to submit creatives.</p></div> : query.data.map(publisher => <div key={publisher.publisherId} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card p-5"><div><p className="font-semibold">{publisher.name} <Badge className="ml-2" variant="outline">{publisher.status}</Badge></p><p className="mt-2 break-all text-xs text-muted-foreground">{publisher.username}</p></div><div className="flex flex-wrap gap-2"><Link to="/client/reviews" className={buttonVariants({ size: 'sm', variant: 'outline' })} onClick={() => setPublisherId(publisher.publisherId)}>View creatives</Link>{publisher.managedLogin ? <Badge variant="secondary">Organization login</Badge> : <Button size="sm" variant="outline" onClick={() => setPendingAction({ id: publisher.publisherId, name: publisher.name, action: 'invite' })}>New setup link</Button>}{publisher.status !== 'suspended' && !publisher.managedLogin ? <Button size="sm" variant="destructive" onClick={() => setPendingAction({ id: publisher.publisherId, name: publisher.name, action: 'suspend' })}>Suspend</Button> : null}</div></div>)}
+    {pendingAction ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4"><p className="max-w-xl text-sm">{pendingAction.action === 'suspend' ? `Suspend ${pendingAction.name}? This signs them out and blocks uploads. Existing reviews stay available.` : `Create a new setup link for ${pendingAction.name}? Their existing login and previous setup link will stop working until they set a new password.`}</p><div className="flex flex-wrap gap-2"><Button variant="ghost" onClick={() => setPendingAction(null)}>Cancel</Button><Button variant="destructive" disabled={mutation.isPending} onClick={() => mutation.mutate({ action: pendingAction.action, id: pendingAction.id })}>{pendingAction.action === 'suspend' ? 'Suspend publisher' : 'Reset publisher login'}</Button></div></div> : null}
+    {query.isLoading ? <p>Loading publishers…</p> : query.error ? <p role="alert" className="text-destructive">{query.error.message}</p> : !query.data?.length ? <div className="rounded-xl border border-dashed p-10 text-center"><Users className="mx-auto mb-3 text-muted-foreground" /><p className="font-medium">Your publisher network starts here</p><p className="mt-2 text-sm text-muted-foreground">Add the first team to give them a place to submit creatives.</p></div> : query.data.map(publisher => <div key={publisher.publisherId} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card p-5"><div><p className="wrap-anywhere font-semibold">{publisher.name} <Badge className="ml-2" variant="outline">{publisher.status}</Badge></p><p className="mt-2 break-all text-xs text-muted-foreground">{publisher.username}</p></div><div className="flex flex-wrap gap-2"><Link to="/client/reviews" className={buttonVariants({ size: 'sm', variant: 'outline' })} onClick={() => setPublisherId(publisher.publisherId)}>View creatives</Link>{publisher.managedLogin ? <Badge variant="secondary">Organization login</Badge> : <Button size="sm" variant="outline" onClick={() => setPendingAction({ id: publisher.publisherId, name: publisher.name, action: 'invite' })}>New setup link</Button>}{publisher.status !== 'suspended' && !publisher.managedLogin ? <Button size="sm" variant="destructive" onClick={() => setPendingAction({ id: publisher.publisherId, name: publisher.name, action: 'suspend' })}>Suspend</Button> : null}</div></div>)}
   </div></ClientPortalFrame>;
 }
 
@@ -114,5 +114,45 @@ export function ClientPlanPage() {
   const { session } = useClientAuth();
   const { clientId } = useWorkspace();
   const query = useQuery({ queryKey: ['plan', clientId], queryFn: () => getPlan(clientId), enabled: session.role !== 'publisher' });
-  return <ClientPortalFrame><div className="mx-auto grid max-w-3xl gap-5"><h1 className="text-3xl font-semibold">Plan & usage</h1><BillingPanel clientId={clientId} required={session.portals.find(p => p.client_id === clientId)?.billing_required === true} publisher={session.role === 'publisher'} /><p className="text-sm text-muted-foreground">Publisher capacity and reviews submitted through your publisher workspaces. Review usage resets on the first day of each month (UTC).</p>{query.error ? <p role="alert" className="text-destructive">{query.error.message}</p> : query.data ? <Card><CardHeader><CardTitle className="capitalize">{query.data.plan} workspace</CardTitle><CardDescription>Current publisher capacity and review allowance.</CardDescription></CardHeader><CardContent className="grid gap-4 sm:grid-cols-2"><div className="rounded-xl border p-4"><p className="text-2xl font-semibold">{query.data.publishers} / {query.data.publisherLimit}</p><p className="mt-2 text-sm text-muted-foreground">Active or invited publisher teams</p></div><div className="rounded-xl border p-4"><p className="text-2xl font-semibold">{query.data.monthlyReviews} / {query.data.monthlyReviewLimit}</p><p className="mt-2 text-sm text-muted-foreground">Reviews submitted this month</p></div></CardContent></Card> : <p>Loading plan…</p>}<div className="flex gap-3"><a href="https://adchecked.com/pricing" className={buttonVariants({ variant: 'outline' })}>Compare plans</a><a href={isDemo() ? "/demo/signup" : "mailto:hello@adchecked.com?subject=AdChecked%20plan%20change"} className={buttonVariants()}>Contact us to change plans</a></div></div></ClientPortalFrame>;
+  return (
+    <ClientPortalFrame>
+      <div className="mx-auto grid max-w-3xl gap-5">
+        <h1 className="text-3xl font-semibold tracking-tight">Plan &amp; usage</h1>
+        <BillingPanel clientId={clientId} required={session.portals.find(p => p.client_id === clientId)?.billing_required === true} publisher={session.role === 'publisher'} />
+        {session.role === 'publisher' ? (
+          <p className="text-sm text-muted-foreground">Your advertiser manages the plan and review limits for this workspace.</p>
+        ) : query.error ? <p role="alert" className="text-destructive">{query.error.message}</p> : query.data ? (
+          <Card>
+            <CardHeader>
+              <CardTitle className="capitalize">{query.data.plan} workspace</CardTitle>
+              <CardDescription>Review usage resets on the first day of each month (UTC).</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4 sm:grid-cols-2">
+              <UsageMeter used={query.data.publishers} limit={query.data.publisherLimit} label="Active or invited publisher teams" />
+              <UsageMeter used={query.data.monthlyReviews} limit={query.data.monthlyReviewLimit} label="Reviews submitted this month" />
+            </CardContent>
+          </Card>
+        ) : <p role="status">Loading plan…</p>}
+        <div className="flex flex-wrap gap-3">
+          <a href="https://adchecked.com/pricing" className={buttonVariants({ variant: 'outline' })}>Compare plans</a>
+          <a href={isDemo() ? "/demo/signup" : "mailto:hello@adchecked.com?subject=AdChecked%20plan%20change"} className={buttonVariants()}>Contact us to change plans</a>
+        </div>
+      </div>
+    </ClientPortalFrame>
+  );
+}
+
+function UsageMeter({ used, limit, label }: { used: number; limit: number; label: string }) {
+  return (
+    <div className="grid gap-3 rounded-xl border p-4">
+      <p className="text-sm font-medium">{label}</p>
+      <p className="text-2xl font-semibold tabular-nums">{used.toLocaleString()} <span className="text-base font-normal text-muted-foreground">/ {limit.toLocaleString()}</span></p>
+      {limit > 0 ? (
+        <>
+          <progress aria-label={label} max={limit} value={Math.min(used, limit)} className="h-2 w-full overflow-hidden rounded-full bg-muted accent-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary" />
+          <p className="text-xs text-muted-foreground">{used >= limit ? 'Limit reached' : `${(limit - used).toLocaleString()} remaining`}</p>
+        </>
+      ) : null}
+    </div>
+  );
 }

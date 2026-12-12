@@ -149,6 +149,20 @@
 }
 
 html[data-demo='true'] { --demo-banner-height: 80px; }
-.demo-banner-host { position: sticky; top: 0; z-index: 30; }
+@media (min-width: 768px) {
+  .demo-banner-host { position: sticky; top: 0; z-index: 30; }
+}
 html[data-demo='true'] [data-slot='sidebar-container'] { top: var(--demo-banner-height); height: calc(100svh - var(--demo-banner-height)); }
 html[data-demo='true'] [data-slot='sidebar-wrapper'] { min-height: calc(100svh - var(--demo-banner-height)); }
+
+/* Keep the active page distinct from a hovered link in either sidebar mode. */
+[data-sidebar='menu-button'][aria-current='page'] {
+  @apply bg-blue-100/80 font-semibold text-blue-900 dark:bg-blue-500/20 dark:text-blue-200;
+}
+
+@media (max-height: 580px) {
+  [data-slot='sidebar-inner'], [data-mobile='true'] > div {
+    overflow-y: auto;
+  }
+  [data-sidebar='content'] { flex: none; }
+}

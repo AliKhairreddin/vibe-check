@@ -13,7 +13,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 const CLIENT_LOGIN_URL = 'https://app.adchecked.com/login';
 const ADMIN_LOGIN_URL = 'https://admin.adchecked.com/login';
@@ -37,22 +37,31 @@ function Brand({ inverse = false }: { inverse?: boolean }) {
 }
 
 function MarketingApp() {
+  const menuButton = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
   return (
-    <div className="min-h-screen overflow-hidden bg-[#fbfcfa] text-zinc-950">
-      <header className="relative z-40 border-b border-zinc-950/6 bg-[#fbfcfa]/90 backdrop-blur-xl">
+    <div className="min-h-screen overflow-clip bg-[#fbfcfa] text-zinc-950">
+      <header
+        className="sticky top-0 z-40 max-h-svh overflow-y-auto border-b border-zinc-950/6 bg-[#fbfcfa]/95 backdrop-blur-xl"
+        onKeyDown={event => {
+          if (menuOpen && event.key === 'Escape') {
+            setMenuOpen(false);
+            menuButton.current?.focus();
+          }
+        }}
+      >
         <div className="mx-auto flex h-18 max-w-7xl items-center justify-between px-5 sm:px-8">
-          <a href="#top" aria-label="AdChecked home">
+          <a href="#top" aria-label="AdChecked home" onClick={() => setMenuOpen(false)}>
             <Brand />
           </a>
-          <nav className="hidden items-center gap-8 text-sm font-medium text-zinc-600 md:flex" aria-label="Primary navigation">
+          <nav className="hidden items-center gap-8 text-sm font-medium text-zinc-600 lg:flex" aria-label="Primary navigation">
             <a className="transition hover:text-zinc-950" href="#product">Product</a>
             <a className="transition hover:text-zinc-950" href="#workflow">How it works</a>
             <a className="transition hover:text-zinc-950" href="#security">Security</a>
             <a className="transition hover:text-zinc-950" href="/pricing">Pricing</a>
           </nav>
-          <div className="hidden items-center gap-3 md:flex">
+          <div className="hidden items-center gap-3 lg:flex">
             <a className="rounded-full px-4 py-2 text-sm font-medium text-zinc-700 transition hover:bg-zinc-950/5 hover:text-zinc-950" href={CLIENT_LOGIN_URL}>
               Sign in
             </a>
@@ -61,8 +70,9 @@ function MarketingApp() {
             </a>
           </div>
           <button
+            ref={menuButton}
             type="button"
-            className="grid size-10 place-items-center rounded-full border border-zinc-950/10 bg-white md:hidden"
+            className="grid size-10 place-items-center rounded-full border border-zinc-950/10 bg-white lg:hidden"
             aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((open) => !open)}
@@ -71,7 +81,7 @@ function MarketingApp() {
           </button>
         </div>
         {menuOpen ? (
-          <nav className="grid gap-1 border-t border-zinc-950/6 bg-white p-5 text-sm font-medium md:hidden" aria-label="Mobile navigation">
+          <nav className="grid gap-1 border-t border-zinc-950/6 bg-white p-5 text-sm font-medium lg:hidden" aria-label="Mobile navigation">
             <a className="rounded-xl px-3 py-3 hover:bg-zinc-100" href="#product" onClick={() => setMenuOpen(false)}>Product</a>
             <a className="rounded-xl px-3 py-3 hover:bg-zinc-100" href="#workflow" onClick={() => setMenuOpen(false)}>How it works</a>
             <a className="rounded-xl px-3 py-3 hover:bg-zinc-100" href="#security" onClick={() => setMenuOpen(false)}>Security</a>
@@ -85,7 +95,7 @@ function MarketingApp() {
       </header>
 
       <main id="top">
-        <section className="relative isolate px-5 pt-20 pb-18 sm:px-8 sm:pt-28 lg:pt-32">
+        <section className="relative isolate px-5 pt-12 pb-14 sm:px-8 sm:pt-28 lg:pt-32">
           <div className="pointer-events-none absolute top-0 left-1/2 -z-10 h-[38rem] w-[70rem] -translate-x-1/2 rounded-[50%] bg-[radial-gradient(circle,rgba(52,211,153,0.16)_0%,rgba(59,130,246,0.07)_40%,transparent_70%)] blur-3xl" />
           <div className="mx-auto grid max-w-7xl items-center gap-14 lg:grid-cols-[0.9fr_1.1fr] lg:gap-12">
             <div className="max-w-2xl">

@@ -284,13 +284,13 @@ export function AutomationsPage() {
       ) : null}
 
       {query.isLoading ? (
-        <div className="grid gap-4 md:grid-cols-[15rem_minmax(0,1fr)]">
+        <div className="grid gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]">
           <Skeleton className="h-40" />
           <Skeleton className="h-[34rem]" />
         </div>
       ) : (
-        <div className="grid items-start gap-4 md:grid-cols-[15rem_minmax(0,1fr)]">
-          <Card size="sm" className="md:sticky md:top-8">
+        <div className="grid items-start gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]">
+          <Card size="sm" className="lg:sticky lg:top-[calc(var(--demo-banner-height,0px)+2rem)]">
             <CardHeader>
               <CardTitle>Saved automations</CardTitle>
               <CardDescription>{automations.length} configured</CardDescription>
@@ -301,11 +301,12 @@ export function AutomationsPage() {
                   key={automation.automation_id}
                   type="button"
                   variant={selectedId === automation.automation_id && !isCreating ? 'selected' : 'ghost'}
-                  className="h-auto min-h-10 justify-start px-3 py-2 text-left"
+                  aria-pressed={selectedId === automation.automation_id && !isCreating}
+                  className="h-auto min-h-10 min-w-0 justify-start px-3 py-2 text-left"
                   onClick={() => selectAutomation(automation)}
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate">{automation.name}</span>
+                    <span className="block truncate" title={automation.name}>{automation.name}</span>
                     <span className="block truncate text-xs font-normal text-muted-foreground">
                       {automation.time_of_day} · {automation.timezone}
                     </span>

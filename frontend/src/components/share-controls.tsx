@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, Link2, LoaderCircle, ShieldOff } from 'lucide-react';
+import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { createShare, listShares, revokeShare } from '@/lib/workspace-api';
@@ -57,16 +58,75 @@ function ShareLinkControl({ jobIds, clientId, offerId, label, size = 'sm', disab
 export function SharedLinksPanel({ clientId }: { clientId?: string }) {
   const cache = useQueryClient();
   const query = useQuery({ queryKey: ['shares', clientId ?? 'admin'], queryFn: () => listShares(clientId) });
-  const mutation = useMutation({ mutationFn: (id: string) => revokeShare(id, clientId), onSuccess: () => { void cache.invalidateQueries({ queryKey: ['shares'] }); } });
-  return <div className="grid gap-4">
-    <div><h1 className="text-2xl font-semibold tracking-tight">Shared links</h1><p className="mt-1 text-sm text-muted-foreground">{isDemo() ? 'Simulated links remain private to this demo. Nothing is published.' : 'Public links show live review results. Revoking a link immediately ends access. Most recent 100 links.'}</p></div>
-    {query.isLoading ? <p>Loading shared links…</p> : query.error ? <p role="alert" className="text-destructive">{query.error.message}</p> : !query.data?.length ? <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">No shared links yet. Open a creative or select several creatives to share.</div> : query.data.map(link => {
-      const active = !link.revokedAt && link.expiresAt > Date.now();
-      return <div key={link.shareId} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
-        <div><p className="font-medium">{link.title}</p><p className="mt-1 text-xs text-muted-foreground">{link.count} creatives · {link.revokedAt ? 'Revoked' : active ? 'Expires' : 'Expired'} {new Date(link.revokedAt ?? link.expiresAt).toLocaleDateString()}</p></div>
-        <Button variant={active ? "destructive" : "outline"} size="sm" disabled={!active || mutation.isPending} onClick={() => mutation.mutate(link.shareId)}><ShieldOff />{active ? 'Revoke link' : 'Inactive'}</Button>
-      </div>;
-    })}
-    {mutation.error ? <p role="alert" className="text-sm text-destructive">{mutation.error.message}</p> : null}
-  </div>;
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const mutation = useMutation({
+    mutationFn: (id: string) => revokeShare(id, clientId),
+    onSuccess: async () => {
+      setConfirmId(null);
+      await cache.invalidateQueries({ queryKey: ['shares'] });
+    },
+  });
+
+  return (
+    <div className="mx-auto grid max-w-5xl gap-4">
+      <header>
+        <div className="flex items-center gap-2">
+          <h1 className="text-2xl font-semibold tracking-tight">Shared links</h1>
+          {query.data ? <Badge variant="outline">{query.data.length}</Badge> : null}
+        </div>
+        <p className="mt-1 text-sm text-muted-foreground">{isDemo() ? 'Simulated links remain private to this demo. Nothing is published.' : 'Your 100 most recent links. Anyone with an active link can view the latest review results.'}</p>
+      </header>
+      {query.isLoading ? <p role="status">Loading shared links…</p> : query.error ? (
+        <p role="alert" className="text-destructive">{query.error.message}</p>
+      ) : !query.data?.length ? (
+        <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">No shared links yet. Open a creative or select several creatives to share.</div>
+      ) : (
+        <div className="divide-y rounded-xl border bg-card">
+          {query.data.map(link => {
+            const active = !link.revokedAt && link.expiresAt > Date.now();
+            return (
+              <div key={link.shareId} className="flex flex-wrap items-center justify-between gap-3 p-4">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="wrap-anywhere font-medium">{link.title}</p>
+                    <Badge variant="outline" className={active ? 'border-emerald-600/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300' : undefined}>
+                      {link.revokedAt ? 'Revoked' : active ? 'Active' : 'Expired'}
+                    </Badge>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">{link.count} creative{link.count === 1 ? '' : 's'} · Created {new Date(link.createdAt).toLocaleDateString()} · {link.revokedAt ? 'Revoked' : active ? 'Expires' : 'Expired'} {new Date(link.revokedAt ?? link.expiresAt).toLocaleDateString()}</p>
+                </div>
+                {active ? (
+                  <Dialog.Root open={confirmId === link.shareId} onOpenChange={open => {
+                    if (mutation.isPending) return;
+                    mutation.reset();
+                    setConfirmId(open ? link.shareId : null);
+                  }}>
+                    <Dialog.Trigger render={<Button variant="outline" size="sm" disabled={mutation.isPending} />}>
+                      <ShieldOff />Revoke link
+                    </Dialog.Trigger>
+                    <Dialog.Portal>
+                      <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/45" />
+                      <Dialog.Popup className="fixed top-1/2 left-1/2 z-50 grid w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border bg-popover p-5 text-popover-foreground shadow-xl">
+                        <Dialog.Title className="font-semibold">Revoke this link?</Dialog.Title>
+                        <Dialog.Description className="wrap-anywhere text-sm leading-6 text-muted-foreground">
+                          Anyone using the link to “{link.title}” will lose access immediately. The reviews will stay in your workspace.
+                        </Dialog.Description>
+                        {mutation.error ? <p role="alert" className="text-sm text-destructive">{mutation.error.message}</p> : null}
+                        <div className="flex justify-end gap-2">
+                          <Dialog.Close render={<Button variant="outline" disabled={mutation.isPending} />}>Cancel</Dialog.Close>
+                          <Button variant="destructive" disabled={mutation.isPending} onClick={() => mutation.mutate(link.shareId)}>
+                            {mutation.isPending ? <LoaderCircle className="animate-spin" /> : <ShieldOff />}Revoke link
+                          </Button>
+                        </div>
+                      </Dialog.Popup>
+                    </Dialog.Portal>
+                  </Dialog.Root>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }

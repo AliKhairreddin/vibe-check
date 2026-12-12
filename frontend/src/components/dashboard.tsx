@@ -1,3 +1,4 @@
+import { ReviewMetric } from './review-metrics';
 import { VERTICAL_CATALOG, verticalLabel as catalogVerticalLabel } from '../../../convex/verticalCatalog';
 import { ReleaseButton } from '@/components/release-controls';
 import { hasReviewReleases } from '@/lib/review-releases';
@@ -146,7 +147,7 @@ export function DashboardPage() {
 
   return (
     <div className="grid gap-4">
-      <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <section className="flex flex-wrap items-end justify-between gap-4">
         <div className="grid gap-1">
           <p className="text-sm font-medium text-muted-foreground">Overview</p>
           <h1 className="font-heading text-2xl font-semibold tracking-tight">Dashboard</h1>
@@ -154,14 +155,14 @@ export function DashboardPage() {
             Monitor review volume, outcomes, and the latest creative checks.
           </p>
         </div>
-        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-end">
+        <div className="flex max-w-full flex-wrap items-end gap-2 max-sm:w-full max-sm:[&>label]:min-w-0 max-sm:[&>label]:flex-1">
           <label className="grid gap-1 text-xs font-medium text-muted-foreground">
             Vertical
             <Select
               value={selectedVertical}
               active={selectedVertical !== 'all'}
               onValueChange={(value) => setSelectedVertical(value as ReviewVertical | 'all')}
-              className="h-10 min-w-40 font-medium"
+              className="h-10 font-medium sm:w-44"
               options={[
                 { value: 'all', label: 'All verticals' },
                 ...VERTICAL_CATALOG.map(([value, label]) => ({ value, label })),
@@ -174,7 +175,7 @@ export function DashboardPage() {
             onChange={setSelectedOfferIds}
             isLoading={offersQuery.isLoading}
           />
-          <Link to="/reviews/new" className={buttonVariants({ size: 'lg' })}>
+          <Link to="/reviews/new" className={buttonVariants({ size: 'lg', className: 'h-10 max-sm:order-first max-sm:w-full' })}>
             <Plus data-icon="inline-start" />
             Start a review
           </Link>
@@ -285,7 +286,7 @@ function OfferFilter({
   };
 
   return (
-    <div ref={filterRef} className="relative grid min-w-44 gap-1">
+    <div ref={filterRef} className="relative grid min-w-0 gap-1 max-sm:flex-1 sm:w-48">
       <span className="text-xs font-medium text-muted-foreground">Offer results</span>
       {isLoading ? (
         <Skeleton className="h-9 w-full" />
@@ -296,7 +297,7 @@ function OfferFilter({
           size="lg"
           aria-expanded={isOpen}
           aria-haspopup="dialog"
-          className="w-full justify-between"
+          className="h-10 min-w-0 w-full justify-between"
           disabled={!offers.length}
           onClick={() => setIsOpen((current) => !current)}
         >
@@ -311,7 +312,7 @@ function OfferFilter({
         <div
           role="dialog"
           aria-label="Filter dashboard by offer"
-          className="absolute left-0 top-full z-50 mt-2 w-[min(20rem,calc(100vw-2rem))] overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg sm:left-auto sm:right-0"
+          className="absolute right-0 top-full z-50 mt-2 max-h-[60svh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border bg-popover text-popover-foreground shadow-lg"
         >
           <div className="grid gap-1 border-b p-3">
             <p className="text-sm font-semibold">Filter dashboard results</p>
@@ -429,22 +430,8 @@ function DashboardStats({ stats, offerLabel }: { stats: ReviewStats; offerLabel:
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="grid gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-2 xl:grid-cols-4">
-            {summary.map((item) => {
-              const Icon = item.icon;
-              return (
-                <div key={item.label} className="flex items-start gap-3 bg-card p-3">
-                  <span className="grid size-8 shrink-0 place-items-center rounded-lg border bg-muted/40 text-muted-foreground">
-                    <Icon className="size-4" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block text-xs font-medium text-muted-foreground">{item.label}</span>
-                    <span className="block text-2xl font-semibold tabular-nums tracking-tight">{item.value}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{item.detail}</span>
-                  </span>
-                </div>
-              );
-            })}
+          <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border xl:grid-cols-4">
+            {summary.map(item => <ReviewMetric key={item.label} {...item} />)}
           </div>
         </CardContent>
       </Card>
@@ -611,7 +598,7 @@ function RecentReviewRow({
           {offerColumns.map((offer) => (
             <div
               key={offer.offer_id}
-              className="flex min-w-0 items-center justify-between gap-1 rounded-md border bg-background px-2 py-1 max-sm:flex-col max-sm:items-stretch max-sm:gap-0.5 max-sm:[&_[data-slot=badge]]:ml-auto"
+              className="grid min-w-0 grid-cols-1 gap-0.5 rounded-md border bg-background px-2 py-1 max-sm:[&_[data-slot=badge]]:ml-auto sm:flex sm:items-center sm:justify-between sm:gap-1"
             >
               <span className="truncate text-[11px] font-medium text-muted-foreground">
                 {offer.offer_name}

@@ -277,7 +277,7 @@ function LiveTotals({
   };
 }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
       <MetricCard
         icon={Activity}
         label="Accounts observed"
@@ -297,7 +297,7 @@ function LiveTotals({
         detail="Reviewed separately from media"
       />
       <Card>
-        <CardHeader className="pb-2">
+        <CardHeader className="sm:pb-2">
           <CardDescription>Findings</CardDescription>
           <CardTitle className="text-2xl">
             {RESULT_ORDER.reduce((sum, status) => sum + totals.outcomes[status], 0)}
@@ -327,7 +327,7 @@ function MetricCard({
 }) {
   return (
     <Card>
-      <CardHeader className="pb-2">
+      <CardHeader className="sm:pb-2">
         <CardDescription className="flex items-center gap-2">
           <Icon className="size-4" />
           {label}
@@ -439,7 +439,7 @@ function ResultBadge({ count, status }: { count?: number; status: OverallStatus 
 function LiveScansSkeleton() {
   return (
     <div className="grid gap-4">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         {Array.from({ length: 4 }, (_, index) => <Skeleton key={index} className="h-32" />)}
       </div>
       <Skeleton className="h-80" />

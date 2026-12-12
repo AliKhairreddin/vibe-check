@@ -35,6 +35,8 @@ import {
 import {
   AlertCircle,
   BookOpen,
+  BrainCircuit,
+  ArrowLeft,
   CalendarClock,
   CarFront,
   ChevronDown,
@@ -334,7 +336,7 @@ function AppHeader({
         type="button"
         variant="ghost"
         size="icon-sm"
-        className="-ml-1"
+        className="-ml-1 size-10"
         onClick={() => setOpenMobile(!openMobile)}
         aria-label={`${triggerVerb} navigation`}
         aria-expanded={openMobile}
@@ -351,7 +353,7 @@ function AppHeader({
         type="button"
         variant="ghost"
         size="icon-sm"
-        className="ml-auto"
+        className="ml-auto size-10"
         onClick={onToggleTheme}
         aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
       >
@@ -373,12 +375,13 @@ function AppSidebar({
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader className="p-3 group-data-[collapsible=icon]:p-2">
-        <div className="flex items-center gap-1">
+        <div className="flex h-10 items-center gap-1">
           <Link
             to="/"
-            className="flex h-10 min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-lg px-1.5 text-sidebar-foreground outline-none transition-[color,background-color,opacity] hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:opacity-0"
+            aria-label="AdChecked admin home"
+            className="flex h-10 min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-lg px-1.5 text-sidebar-foreground outline-none transition-[color,background-color,opacity] hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:hidden"
           >
-            <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-sidebar-border bg-card shadow-sm">
+            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground">
               <ScanSearch className="size-4" strokeWidth={2.2} />
             </span>
             <span className="grid min-w-0 leading-tight group-data-[collapsible=icon]:hidden">
@@ -418,7 +421,7 @@ function AppSidebar({
             <SidebarGroupLabel className="uppercase tracking-[0.12em]">Operations</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                <ShellLink to="/learning" label="Learning" icon={<History />} />
+                <ShellLink to="/learning" label="Learning" icon={<BrainCircuit />} />
                 <ShellLink to="/live-scans" label="Live scans" icon={<Radio />} />
                 {canManageSettings ? <ShellLink to="/automations" label="Automations" icon={<CalendarClock />} /> : null}
                 <ShellLink to="/developers/api" label="API docs" icon={<Code2 />} />
@@ -474,7 +477,7 @@ function SidebarBorderTrigger() {
 
   return (
     <SidebarTrigger
-      className="absolute top-5 -right-3.5 z-30 hidden size-7 rounded-full border border-sidebar-border bg-background shadow-sm hover:bg-muted md:inline-flex"
+      className="absolute top-5 -right-3.5 z-30 hidden size-7 rounded-full border border-sidebar-border bg-background shadow-sm hover:bg-muted md:inline-flex group-data-[collapsible=icon]:top-3 group-data-[collapsible=icon]:right-2 group-data-[collapsible=icon]:size-8"
       aria-label={label}
       title={`${label} (Ctrl+B)`}
     />
@@ -500,7 +503,7 @@ function ShellLink({
           <Link
             to={to}
             activeOptions={{ exact: to === '/' }}
-            activeProps={{ className: 'bg-sidebar-accent text-sidebar-accent-foreground' }}
+            activeProps={{ 'aria-current': 'page' as const }}
             onClick={() => setOpenMobile(false)}
           />
         }
@@ -1173,7 +1176,7 @@ function ReviewWorkspace() {
                 ) : null}
                 <div className="max-h-[38rem] overflow-auto rounded-lg border">
                   <Table>
-                    <TableHeader className="sticky top-0 z-10 bg-card">
+                    <TableHeader className="sticky top-0 z-10 bg-muted">
                       <TableRow>
                         <TableHead>Creative</TableHead>
                         <TableHead className="w-36">Vertical</TableHead>
@@ -1346,7 +1349,6 @@ type HistoryEntry =
 
 function HistoryCard({
   allHistory = false,
-  sourceLabel = 'Digital Nudge',
   sourceSelector,
   error,
   hasMore = false,
@@ -1357,7 +1359,6 @@ function HistoryCard({
   reviews,
 }: {
   allHistory?: boolean;
-  sourceLabel?: string;
   sourceSelector?: React.ReactNode;
   error: Error | null;
   hasMore?: boolean;
@@ -1370,6 +1371,7 @@ function HistoryCard({
   const navigate = useNavigate();
   const { canManageSettings } = useAdminAccess();
   const [searchQuery, setSearchQuery] = useState('');
+  const [showFilters, setShowFilters] = useState(false);
   const [offerFilter, setOfferFilter] = useState('all');
   const [resultFilter, setResultFilter] = useState<HistoryResultFilter>('all');
   const [typeFilter, setTypeFilter] = useState<HistoryTypeFilter>('all');
@@ -1530,42 +1532,25 @@ function HistoryCard({
 
   return (
     <>
-      <Card size={allHistory ? 'sm' : 'default'}>
-        <CardHeader>
-          <CardTitle
-            as={allHistory ? 'h1' : 'h2'}
-            className={cn('text-xl', allHistory && 'group-data-[size=sm]/card:text-lg')}
-          >
-            {allHistory ? `${sourceLabel} review history` : 'Review history'}
+      <Card size={allHistory ? 'sm' : 'default'} className="@container/history">
+        <CardHeader className="flex flex-wrap items-center gap-2">
+          <CardTitle as={allHistory ? 'h1' : 'h2'} className="text-xl font-semibold tracking-tight group-data-[size=sm]/card:text-xl">
+            Review history
           </CardTitle>
-          <CardDescription>
-            {allHistory
-              ? 'Showing submissions from the selected source. Choose another API partner or publisher to view their history.'
-              : 'Recent uploads, with multi-creative batches grouped into one row.'}
-          </CardDescription>
-          <CardAction>
-            <div className="flex items-center gap-2">
-              <EmailBatchesButton />
-              <Badge variant="outline">
-                {filtersActive
-                  ? `${filteredEntries.length} of ${historyEntries.length}`
-                  : allHistory
-                    ? `${historyEntries.length}${hasMore ? '+' : ''} loaded`
-                    : `${historyEntries.length} recent`}
-              </Badge>
-              {!allHistory ? (
-                <Link
-                  to="/history"
-                  className={cn(buttonVariants({ variant: 'outline', size: 'sm' }))}
-                >
-                  View all
-                </Link>
-              ) : null}
-            </div>
-          </CardAction>
+          {!error && !isLoading ? (
+            <Badge variant="outline" className="tabular-nums">
+              {filtersActive ? `${filteredEntries.length} of ${historyEntries.length}` : allHistory
+                ? `${historyEntries.length}${hasMore ? '+' : ''} loaded`
+                : `${historyEntries.length} recent`}
+            </Badge>
+          ) : null}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <EmailBatchesButton />
+            {!allHistory ? <Link to="/history" className={buttonVariants({ variant: 'outline', size: 'sm' })}>View all</Link> : null}
+          </div>
         </CardHeader>
         <CardContent>
-          {sourceSelector}
+          {(!reviews.length || error || isLoading) && sourceSelector}
           {deleteError ? (
             <Alert variant="destructive" className="mb-3">
               <AlertCircle />
@@ -1585,7 +1570,8 @@ function HistoryCard({
           {!error && !isLoading && reviews.length ? (
             <>
               <div className="mb-3 flex flex-wrap items-center gap-2">
-                <div className="relative min-w-56 flex-1 sm:max-w-sm">
+                {sourceSelector}
+                <div className="relative min-w-36 flex-1">
                   <Search
                     aria-hidden="true"
                     className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
@@ -1594,13 +1580,15 @@ function HistoryCard({
                     type="search"
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder="Search reviews"
+                    placeholder="Search loaded reviews"
                     aria-label="Search review history"
-                    className="pl-8"
+                    className="h-9 pl-8"
                   />
                 </div>
-                <div className="flex flex-wrap items-center gap-2" aria-label="History filters">
-                  <SlidersHorizontal className="size-4 text-muted-foreground" aria-hidden="true" />
+                <Button size="sm" variant={filtersActive ? 'selected' : 'outline'} className="h-9 @4xl/history:hidden" aria-controls="history-filters" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}>
+                  <SlidersHorizontal />Filters
+                </Button>
+                <div id="history-filters" className={cn('w-full grid-cols-2 gap-2 @4xl/history:flex @4xl/history:w-auto @4xl/history:flex-wrap', showFilters ? 'grid' : 'hidden')} role="group" aria-label="History filters">
                   <Select
                     value={verticalFilter}
                     active={verticalFilter !== 'all'}
@@ -1609,8 +1597,7 @@ function HistoryCard({
                     className={historyFilterClassName}
                     options={[
                       { value: 'all', label: 'All verticals' },
-                      { value: 'auto-insurance', label: 'Auto Insurance' },
-                      { value: 'home-insurance', label: 'Home Insurance' },
+                      ...Array.from(new Set<ReviewVertical>(['auto-insurance', 'home-insurance', ...historyEntries.flatMap(historyEntryVerticals)])).map(value => ({ value, label: historyVerticalLabel(value) })),
                     ]}
                   />
                   <Select
@@ -1658,17 +1645,12 @@ function HistoryCard({
                 </div>
               </div>
               {selectedCount ? (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-                  <div className="flex items-center gap-2">
-                    <Badge variant="secondary">{selectedCount} selected</Badge>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-500/25 bg-blue-500/5 p-2 max-sm:[&_button]:h-9">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" role="status">{selectedCount} selected</Badge>
                     {selectedShareIds.length ? <ReleaseButton jobIds={selectedShareIds} hasReleased={reviews.some(review => selectedShareIds.includes(review.job_id) && hasReviewReleases(review)) || historyEntries.some(entry => entry.kind === 'batch' && entry.batch?.items.some(item => item.job_id && selectedShareIds.includes(item.job_id) && item.has_releases))} /> : null}
-                    {selectedShareIds.length ? <ShareButton jobIds={selectedShareIds} offerId={offerFilter === 'all' ? undefined : offerFilter} /> : null}
+                    {selectedShareIds.length ? <ShareButton label="Share" jobIds={selectedShareIds} offerId={offerFilter === 'all' ? undefined : offerFilter} /> : null}
                     {selectedShareIds.length < selectedCount ? <span className="text-xs text-muted-foreground">Only completed results can be shared</span> : null}
-                    {allVisibleSelected ? (
-                      <span className="text-xs text-muted-foreground">
-                        All visible reviews selected
-                      </span>
-                    ) : null}
                   </div>
                   <div className="flex items-center gap-1">
                     <Button
@@ -1717,18 +1699,18 @@ function HistoryCard({
             </div>
           ) : filteredEntries.length ? (
             <div className={cn('overflow-auto max-md:overscroll-x-contain', !allHistory && 'max-h-[42rem]')}>
-              <Table className="min-w-[82rem] table-fixed">
+              <Table className="min-w-[76rem] table-fixed">
                 <colgroup>
                   <col className="w-8" />
                   <col className="w-14" />
-                  <col className="w-56" />
-                  <col className="w-36" />
-                  <col className="w-28" />
+                  <col />
                   <col className="w-32" />
-                  <col className="w-[clamp(20rem,24vw,28rem)]" />
+                  <col className="w-28" />
+                  <col className="w-28" />
+                  <col className="w-[clamp(16rem,20vw,28rem)]" />
                   <col className="w-72" />
                 </colgroup>
-                <TableHeader className="sticky top-0 z-10 bg-card">
+                <TableHeader className="sticky top-0 z-10 bg-muted">
                   <TableRow>
                     <TableHead className="h-11 px-2">
                       <HistoryCheckbox
@@ -1850,7 +1832,7 @@ function HistoryCard({
                           )}
                         </TableCell>
                         <TableCell className="px-2 py-1.5 text-right">
-                          <div className="flex min-w-max justify-end gap-1">
+                          <div className="flex flex-wrap justify-end gap-1">
                             {historyEntryStatus(entry) === 'complete' || historyEntryStatus(entry) === 'complete_with_failures' ? <ReleaseButton
                               {...(entry.kind === 'batch' ? { batchId: entry.batchId } : { jobIds: [entry.review.job_id] })}
                               hasReleased={hasReleased}
@@ -1927,9 +1909,8 @@ function HistoryCard({
             <div className="grid min-h-36 place-items-center rounded-lg border border-dashed bg-muted/20 p-6 text-center">
               <div className="grid max-w-sm gap-1">
                 <p className="text-sm font-medium">No matching reviews</p>
-                <p className="text-sm text-muted-foreground">
-                  Adjust the search or reset one of the active filters.
-                </p>
+                <p className="text-sm text-muted-foreground">{hasMore ? 'Only loaded reviews are searched. Load older reviews below to include them.' : 'Try another search or reset your filters.'}</p>
+                <Button variant="outline" size="sm" className="mx-auto mt-2" onClick={resetFilters}>Reset filters</Button>
               </div>
             </div>
           ) : (
@@ -2024,8 +2005,7 @@ function HistoryCard({
   );
 }
 
-const historyFilterClassName =
-  'h-8 text-xs';
+const historyFilterClassName = 'h-9 w-full text-xs @4xl/history:w-auto @4xl/history:max-w-40';
 
 function HistoryCheckbox({
   ariaLabel,
@@ -2356,7 +2336,6 @@ function AllHistoryPage() {
     source: value === 'digital-nudge' ? undefined : value,
     mode: isTesting ? 'testing' : undefined,
   } });
-  const sourceLabel = sources.find((option) => option.value === source)?.label ?? 'Selected source';
   const query = useInfiniteQuery({
     queryKey: ['reviews', 'all-history', source],
     queryFn: ({ pageParam }) => listReviewHistoryPage(pageParam, 50, source),
@@ -2370,22 +2349,19 @@ function AllHistoryPage() {
     <HistoryCard
       key={source}
       allHistory
-      sourceLabel={sourceLabel}
       sourceSelector={
-        <div className="mb-4 grid gap-2">
-          <div className="flex flex-wrap items-center gap-3">
-            <Label htmlFor="history-source">Source</Label>
+        <div className="grid min-w-0 basis-full gap-2 @2xl/history:basis-auto">
+          <div className="flex min-w-0 items-center gap-2">
+            <Label htmlFor="history-source" className="text-xs text-muted-foreground">Source</Label>
             <Select
               id="history-source"
               aria-label="Review source"
               value={source}
               onValueChange={setSource}
               options={sources}
-              className="w-full sm:w-72"
+              className="w-full @2xl/history:w-56"
             />
-            <span className="text-xs text-muted-foreground">
-              {isTesting ? <>Testing API reviews. <Link to="/history" search={{}} className="underline">Back to Digital Nudge</Link></> : 'Digital Nudge opens by default.'}
-            </span>
+            {isTesting ? <Link to="/history" search={{}} className="text-xs underline">Exit testing</Link> : null}
           </div>
           {sourcesQuery.error ? (
             <Alert variant="destructive">
@@ -2747,10 +2723,19 @@ function ReportPage() {
 
   return (
     <div className="grid gap-4">
-      <div className="flex justify-end gap-2"><ReleaseButton jobIds={[jobId]} hasReleased={hasReviewReleases(statusQuery.data)} /><ShareButton key={`${jobId}:${activeOffer.offer_id}`} jobIds={[jobId]} offerId={activeOffer.offer_id} /></div>
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-[1_1_20rem]">
+          <Link to="/history" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />Review history</Link>
+          <h1 className="mt-1 wrap-anywhere text-2xl font-semibold tracking-tight">{statusQuery.data?.file_name || 'Creative report'}</h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <ReleaseButton jobIds={[jobId]} hasReleased={hasReviewReleases(statusQuery.data)} />
+          <ShareButton key={`${jobId}:${activeOffer.offer_id}`} jobIds={[jobId]} offerId={activeOffer.offer_id} />
+        </div>
+      </header>
       <Card size="sm">
         <CardHeader>
-          <CardTitle as="h1" className="text-xl">Offer availability</CardTitle>
+          <CardTitle>Offer availability</CardTitle>
           <CardDescription>
             Evaluated offers include a result. Offers that were off or missing guidelines remain N/A for this review.
           </CardDescription>
@@ -2792,7 +2777,7 @@ function ReportPage() {
                   {content}
                 </button>
               ) : (
-                <div key={offer.offer_id} className="grid gap-2 rounded-lg border bg-muted/20 p-3">
+                <div key={offer.offer_id} className="grid gap-2 rounded-lg border bg-muted/20 p-3 max-sm:order-last max-sm:gap-0.5 max-sm:py-2">
                   {content}
                 </div>
               );
@@ -2803,7 +2788,7 @@ function ReportPage() {
       <Card>
         <CardHeader>
           <CardTitle as="h2" className="text-xl">{activeOffer.offer_name} review summary</CardTitle>
-          <CardDescription className="max-sm:col-span-2">
+          <CardDescription className="wrap-anywhere max-sm:col-span-2">
             Review job {jobId}{activeOffer.guideline_version ? ` · guidelines v${activeOffer.guideline_version}` : ''}
           </CardDescription>
           <CardAction className="max-sm:col-span-2 max-sm:col-start-1 max-sm:row-span-1 max-sm:row-start-3 max-sm:justify-self-stretch">
@@ -2830,13 +2815,15 @@ function ReportPage() {
             </Alert>
           ) : null}
           <div className="flex flex-col gap-4 sm:flex-row">
-            <CreativeThumbnail
-              alt={`Preview for review ${jobId}`}
-              className="h-40 w-32"
-              driveUrl={linkedSources.find((source) => source.kind === 'google_drive_file')?.url}
-              fileName={statusQuery.data?.file_name}
-              jobId={jobId}
-            />
+            {statusQuery.data?.has_creative !== false ? (
+              <CreativeThumbnail
+                alt={`Preview for review ${jobId}`}
+                className="h-40 w-32"
+                driveUrl={linkedSources.find((source) => source.kind === 'google_drive_file')?.url}
+                fileName={statusQuery.data?.file_name}
+                jobId={jobId}
+              />
+            ) : null}
             <div className="grid content-start gap-3">
               <p className="max-w-4xl text-sm leading-6 text-muted-foreground">
                 {activeOffer.summary}
@@ -3079,15 +3066,15 @@ function BatchPage() {
 
   return (
     <Card className="min-w-0">
-      <CardHeader>
-        <CardTitle as="h1" className="text-xl">
+      <CardHeader className="max-lg:flex max-lg:flex-col max-lg:gap-2">
+        <CardTitle as="h1" className="text-xl font-semibold tracking-tight">
           Batch report
         </CardTitle>
-        <CardDescription className="max-sm:col-span-2">
+        <CardDescription className="wrap-anywhere">
           Uploaded {formatDate(query.data.created_at)} · {completeCount} complete · {failedCount} failed · {query.data.expected_count} total
         </CardDescription>
-        <CardAction className="max-sm:row-span-1 max-sm:row-start-1">
-          <div className="flex flex-wrap justify-end gap-2">
+        <CardAction className="max-lg:w-full">
+          <div className="flex flex-wrap gap-2 lg:justify-end">
             {batchComplete && completeCount > 0 ? <ReleaseButton batchId={batchId} hasReleased={query.data.items.some(item => item.has_releases)} size="sm" /> : null}
             <ShareButton jobIds={batchShareIds} offerId={selectedOfferId === 'all' ? undefined : selectedOfferId} label="Share batch" />
             {batchComplete ? (
@@ -3118,14 +3105,13 @@ function BatchPage() {
             <AlertDescription>{errorMessage(retryMutation.error)}</AlertDescription>
           </Alert>
         ) : null}
-        <div className="mb-4 grid gap-1">
-          <h2 className="text-sm font-medium">Individual creative results</h2>
-          <p className="text-xs text-muted-foreground">
-            Showing {visibleItems.length} of {query.data.items.length} items. Color filters use the original AdChecked assessment.
-          </p>
-          <p className="text-xs text-muted-foreground">Share batch includes all completed creatives for the selected offer. Select individual creatives below to share a smaller set.</p>
-          {selectedIds.length ? <div className="my-2 flex flex-wrap items-center gap-2"><Badge variant="secondary">{selectedIds.length} selected</Badge><ShareButton jobIds={selectedIds} offerId={selectedOfferId === 'all' ? undefined : selectedOfferId} /><Button size="sm" variant="ghost" onClick={() => setSelectedShareIds(new Set())}>Clear selection</Button></div> : null}
-          <label className="mt-2 grid max-w-64 gap-1 text-xs font-medium">
+        <div className="mb-4 flex flex-wrap items-end gap-3">
+          <div className="min-w-0 flex-[1_1_20rem]">
+            <h2 className="font-semibold">Individual creative results <span className="ml-1 text-xs font-normal text-muted-foreground">{visibleItems.length} of {query.data.items.length}</span></h2>
+            <p className="mt-1 text-xs text-muted-foreground">Share batch includes all completed creatives for this offer. Select rows to share a subset.</p>
+          </div>
+          {selectedIds.length ? <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:h-9"><Badge variant="secondary">{selectedIds.length} selected</Badge><ShareButton label="Share" jobIds={selectedIds} offerId={selectedOfferId === 'all' ? undefined : selectedOfferId} /><Button size="sm" variant="ghost" aria-label="Clear selection" onClick={() => setSelectedShareIds(new Set())}>Clear<span className="hidden sm:inline"> selection</span></Button></div> : null}
+          <label className="grid w-full gap-1 text-xs font-medium sm:w-60">
             Filter by AdChecked result
             <Select
               className="h-8"
@@ -3150,7 +3136,7 @@ function BatchPage() {
           </label>
           {selectedResult !== 'all' ? <Button className="mt-2 w-fit" variant="ghost" size="sm" onClick={() => void navigate({ search: { ...search, result: 'all' } })}>Clear result filter</Button> : null}
         </div>
-        <Table className="min-w-[64rem] table-fixed">
+        <Table className="min-w-[70rem] table-fixed">
           <colgroup>
             <col className="w-10" />
             <col className="w-20" />
@@ -3345,7 +3331,6 @@ const settingsViews: Array<{
   label: string;
   value: SettingsView;
 }> = [
-  { value: 'plans', label: 'Advertiser plans', description: 'Workspace allocations and publisher capacity', icon: Users },
   {
     value: 'api',
     label: 'API access',
@@ -3364,75 +3349,11 @@ const settingsViews: Array<{
     description: 'Model selection and browser review defaults',
     icon: Laptop,
   },
+  { value: 'plans', label: 'Advertiser plans', description: 'Workspace allocations and publisher capacity', icon: Users },
 ];
 
 function isSettingsView(value: unknown): value is SettingsView {
   return value === 'api' || value === 'policies' || value === 'runtime' || value === 'plans';
-}
-
-function SettingsViewMenu({
-  onChange,
-  view,
-}: {
-  onChange: (view: SettingsView) => void;
-  view: SettingsView;
-}) {
-  const selected = settingsViews.find((option) => option.value === view) ?? settingsViews[0];
-  const SelectedIcon = selected.icon;
-
-  return (
-    <div className="grid min-w-0 gap-1.5 sm:min-w-80">
-      <Label>Settings view</Label>
-      <Menu.Root>
-        <Menu.Trigger
-          className={cn(
-            buttonVariants({ variant: 'outline' }),
-            'h-auto w-full justify-between gap-4 px-3 py-2.5'
-          )}
-          aria-label={`Settings view: ${selected.label}`}
-        >
-          <span className="flex min-w-0 items-center gap-2.5 text-left">
-            <span className="grid size-8 shrink-0 place-items-center rounded-md bg-secondary">
-              <SelectedIcon className="size-4" />
-            </span>
-            <span className="grid min-w-0 gap-0.5">
-              <span className="truncate font-medium">{selected.label}</span>
-              <span className="truncate text-xs font-normal text-muted-foreground">{selected.description}</span>
-            </span>
-          </span>
-          <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner sideOffset={6} align="start" className="z-50 outline-none">
-            <Menu.Popup className="w-[min(24rem,calc(100vw-2rem))] rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-lg outline-none">
-              <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">Choose a settings page</div>
-              {settingsViews.map((option) => {
-                const Icon = option.icon;
-                const active = option.value === view;
-                return (
-                  <Menu.Item
-                    key={option.value}
-                    closeOnClick
-                    className="flex cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2.5 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
-                    onClick={() => onChange(option.value)}
-                  >
-                    <span className={cn('grid size-8 shrink-0 place-items-center rounded-md', active ? 'bg-primary text-primary-foreground' : 'bg-secondary')}>
-                      <Icon className="size-4" />
-                    </span>
-                    <span className="grid min-w-0 flex-1 gap-0.5">
-                      <span className="font-medium">{option.label}</span>
-                      <span className="text-xs leading-4 text-muted-foreground">{option.description}</span>
-                    </span>
-                    <Check className={cn('size-4 shrink-0 text-primary', active ? 'opacity-100' : 'opacity-0')} aria-hidden="true" />
-                  </Menu.Item>
-                );
-              })}
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
-    </div>
-  );
 }
 
 function RuntimeSettingsPanel() {
@@ -3496,33 +3417,31 @@ function RuntimeSettingsPanel() {
 function SettingsPage() {
   const { canManageSettings } = useAdminAccess();
   const { view } = settingsRoute.useSearch();
-  const navigate = settingsRoute.useNavigate();
 
   if (!canManageSettings) return <OwnerAccessRequired section="Settings" />;
 
-  function changeView(nextView: SettingsView) {
-    void navigate({
-      to: '/settings',
-      search: { view: nextView },
-    });
-  }
-
   return (
-    <div className="mx-auto grid max-w-6xl gap-4">
-      <section className="grid gap-1">
+    <div className="mx-auto grid max-w-6xl gap-5">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-heading text-2xl font-semibold tracking-tight">Settings</h1>
-        <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
-          Manage API integrations, offer-specific policies, and review runtime defaults.
-        </p>
-      </section>
-      <Card size="sm">
-        <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-          <SettingsViewMenu view={view} onChange={changeView} />
-          <p className="max-w-lg text-xs leading-5 text-muted-foreground sm:text-right">
-            Each view has its own URL, so you can bookmark it or send a direct link to the right settings page.
-          </p>
-        </CardContent>
-      </Card>
+        <nav aria-label="Settings view" className="grid flex-[0_1_42rem] grid-cols-2 gap-1 rounded-xl border bg-card p-1 shadow-xs lg:grid-cols-4">
+          {settingsViews.map(({ value, icon: Icon, label, description }) => (
+            <Link
+              key={value}
+              to="/settings"
+              search={{ view: value }}
+              title={description}
+              aria-current={view === value ? 'page' : undefined}
+              className={buttonVariants({
+                variant: view === value ? 'selected' : 'ghost',
+                className: 'h-10 gap-2 px-1 text-[0.8125rem] max-sm:whitespace-normal',
+              })}
+            >
+              <Icon />{label}
+            </Link>
+          ))}
+        </nav>
+      </header>
       {view === 'plans' ? <AdminPlansPanel /> : view === 'runtime' ? (
         <RuntimeSettingsPanel />
       ) : (
@@ -3542,7 +3461,6 @@ function isApiDocsView(value: unknown): value is ApiDocsView {
 
 function ApiHubPage() {
   const { view } = developerApiDocsRoute.useSearch();
-  const navigate = developerApiDocsRoute.useNavigate();
 
   useEffect(() => {
     const previousTitle = document.title;
@@ -3554,69 +3472,28 @@ function ApiHubPage() {
     };
   }, [view]);
 
-  function changeView(nextView: ApiDocsView) {
-    void navigate({
-      to: '/developers/api',
-      search: { view: nextView },
-    });
-  }
-
   return (
-    <div className="grid gap-6">
-      <Card className="overflow-hidden" size="sm">
-        <CardContent className="grid gap-4 bg-card sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-          <div className="grid gap-1">
-            <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
-              <Code2 className="size-4" /> API documentation
-            </div>
-            <h1 className="font-heading text-2xl font-semibold tracking-tight">Build and test from one place</h1>
-            <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
-              Start with the integration guide, then switch to the interactive reference when you are ready to inspect or call an endpoint.
-            </p>
-          </div>
-          <Button nativeButton={false} variant="outline" render={<a href="https://api.adchecked.com/api/v1/openapi.json" target="_blank" rel="noreferrer" />}>
-            <FileJson /> OpenAPI JSON <ExternalLink />
-          </Button>
-        </CardContent>
-        <Separator />
-        <CardContent className="pt-3">
-          <div className="grid gap-2 sm:grid-cols-2" role="tablist" aria-label="API documentation view">
-            <Button
-              type="button"
-              role="tab"
-              aria-selected={view === 'guide'}
-              variant={view === 'guide' ? 'default' : 'ghost'}
-              className="h-auto justify-start gap-3 px-4 py-3 text-left"
-              onClick={() => changeView('guide')}
+    <div className="grid min-w-0 gap-5">
+      <header className="flex flex-wrap items-center gap-3">
+        <h1 className="mr-auto font-heading text-2xl font-semibold tracking-tight">API documentation</h1>
+        <nav aria-label="API documentation view" className="flex gap-1 rounded-xl border bg-card p-1 shadow-xs max-sm:order-last max-sm:w-full">
+          {(['guide', 'reference'] as const).map(value => (
+            <Link
+              key={value}
+              to="/developers/api"
+              search={{ view: value }}
+              aria-current={view === value ? 'page' : undefined}
+              className={buttonVariants({ variant: view === value ? 'selected' : 'ghost', className: 'h-9 flex-1 gap-2' })}
             >
-              <BookOpen className="size-4 shrink-0" />
-              <span className="grid gap-0.5">
-                <span>Guide</span>
-                <span className={cn('text-xs font-normal', view === 'guide' ? 'text-primary-foreground/75' : 'text-muted-foreground')}>
-                  Concepts, workflow, and quick start
-                </span>
-              </span>
-            </Button>
-            <Button
-              type="button"
-              role="tab"
-              aria-selected={view === 'reference'}
-              variant={view === 'reference' ? 'default' : 'ghost'}
-              className="h-auto justify-start gap-3 px-4 py-3 text-left"
-              onClick={() => changeView('reference')}
-            >
-              <Code2 className="size-4 shrink-0" />
-              <span className="grid gap-0.5">
-                <span>Interactive reference</span>
-                <span className={cn('text-xs font-normal', view === 'reference' ? 'text-primary-foreground/75' : 'text-muted-foreground')}>
-                  Endpoints, schemas, and live requests
-                </span>
-              </span>
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-      <div role="tabpanel">
+              {value === 'guide' ? <><BookOpen />Guide</> : <><Code2 />Interactive reference</>}
+            </Link>
+          ))}
+        </nav>
+        <a href="https://api.adchecked.com/api/v1/openapi.json" target="_blank" rel="noreferrer" aria-label="OpenAPI JSON" className={buttonVariants({ variant: 'outline', className: 'h-10 gap-2' })}>
+          <FileJson /><span className="max-sm:sr-only">OpenAPI JSON</span><ExternalLink />
+        </a>
+      </header>
+      <div className="min-w-0">
         {view === 'guide' ? <ApiDocsPage embedded /> : <ApiReferencePage embedded />}
       </div>
     </div>

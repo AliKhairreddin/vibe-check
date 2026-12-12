@@ -1246,7 +1246,7 @@ export function ApiReferencePage({ embedded = false }: { embedded?: boolean }) {
               <Badge variant="outline" className="text-emerald-700 dark:text-emerald-300"><span className="size-1.5 rounded-full bg-emerald-500" /> Production</Badge>
             </div>
             <div className="grid gap-2">
-              <h1 className="font-heading text-3xl font-semibold tracking-tight sm:text-4xl">AdChecked Partner API</h1>
+              <h2 className="font-heading text-3xl font-semibold tracking-tight sm:text-4xl">AdChecked Partner API</h2>
               <p className="max-w-3xl text-base leading-7 text-muted-foreground">
                 Start with the LemmonMaxx batch endpoints for offer-specific submission, card colors, job status,
                 and complete JSON results. The richer upload, scan, evidence, and report APIs remain available below.
@@ -1313,7 +1313,7 @@ export function ApiReferencePage({ embedded = false }: { embedded?: boolean }) {
       </Alert>
 
       <div className="grid items-start gap-6 lg:grid-cols-[15rem_minmax(0,1fr)]">
-        <aside className="grid gap-3 lg:sticky lg:top-6">
+        <aside className="grid gap-3 lg:sticky lg:top-[calc(var(--demo-banner-height,0px)+1.5rem)]">
           <div className="px-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Endpoint groups</div>
           <nav className="grid gap-1" aria-label="API endpoint groups">
             {groups.map((group) => {
@@ -1339,7 +1339,7 @@ export function ApiReferencePage({ embedded = false }: { embedded?: boolean }) {
           </div>
         </aside>
 
-        <main className="min-w-0 grid gap-9">
+        <div className="min-w-0 grid gap-9">
           {groups.map((group) => {
             const Icon = group.icon;
             const groupEndpoints = endpoints.filter((endpoint) => endpoint.group === group.id);
@@ -1375,7 +1375,7 @@ export function ApiReferencePage({ embedded = false }: { embedded?: boolean }) {
               </section>
             );
           })}
-        </main>
+        </div>
       </div>
     </div>
   );

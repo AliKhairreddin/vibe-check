@@ -18,7 +18,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { PasswordInput } from '@/components/ui/password-input';
 import { Label } from '@/components/ui/label';
 import { SessionLoadingScreen } from '@/components/session-loading-screen';
 import {
@@ -191,7 +191,7 @@ function AdminLoginCard({ compact = false }: { compact?: boolean }) {
   } = useAdminAccess();
 
   return (
-    <Card className={compact ? undefined : 'w-full border-zinc-950/8 shadow-2xl shadow-zinc-950/8'} size={compact ? 'sm' : 'default'}>
+    <Card className={compact ? undefined : 'w-full [--card-spacing:--spacing(6)] border-zinc-950/8 shadow-2xl shadow-zinc-950/8'} size={compact ? 'sm' : 'default'}>
       <CardHeader>
         <span className="mb-2 grid size-10 place-items-center rounded-xl bg-zinc-950 text-white">
           <LockKeyhole className="size-4" />
@@ -200,16 +200,15 @@ function AdminLoginCard({ compact = false }: { compact?: boolean }) {
           Admin sign in
         </CardTitle>
         <CardDescription>
-          The existing owner password keeps full access. The separate employee password opens review tools without settings access.
+          Use your owner password for full access or your employee password for review tools.
         </CardDescription>
       </CardHeader>
       <CardContent>
         <form className="grid gap-4" onSubmit={unlock}>
           <div className="grid gap-2">
             <Label htmlFor={compact ? 'inline-admin-password' : 'admin-password'}>Password</Label>
-            <Input
+            <PasswordInput
               id={compact ? 'inline-admin-password' : 'admin-password'}
-              type="password"
               value={password}
               autoComplete="current-password"
               autoFocus={!compact}
@@ -217,12 +216,11 @@ function AdminLoginCard({ compact = false }: { compact?: boolean }) {
               onChange={(event) => setPassword(event.currentTarget.value)}
             />
           </div>
-          <Button type="submit" size={compact ? 'default' : 'lg'} disabled={isChecking || !password.trim()}>
+          <Button type="submit" className="h-11" size={compact ? 'default' : 'lg'} disabled={isChecking || !password.trim()}>
             {isChecking ? <LoaderCircle className="animate-spin" /> : <KeyRound />}
             {isChecking ? 'Checking access' : 'Open admin console'}
           </Button>
         </form>
-        <a href="/demo" className="mt-4 flex justify-center rounded-lg border px-4 py-3 text-sm font-medium hover:bg-muted">Explore the demo</a>
         {error ? (
           <Alert variant="destructive" className="mt-4">
             <AlertCircle />
@@ -230,6 +228,7 @@ function AdminLoginCard({ compact = false }: { compact?: boolean }) {
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : null}
+        <a href="/demo" className="mt-4 flex justify-center rounded-lg border px-4 py-3 text-sm font-medium hover:bg-muted">Explore the demo</a>
       </CardContent>
     </Card>
   );

@@ -220,8 +220,8 @@ export function ApiDocsPage({ embedded = false }: { embedded?: boolean }) {
 }`;
 
   return (
-    <div className={embedded ? 'grid gap-6 pb-16' : 'grid gap-8 pb-16'}>
-      <section className="relative overflow-hidden rounded-3xl border bg-card px-6 py-10 shadow-sm sm:px-10">
+    <div className={embedded ? 'grid min-w-0 gap-6 pb-16' : 'grid gap-8 pb-16'}>
+      <section className="relative overflow-hidden rounded-3xl border bg-card p-5 shadow-sm sm:p-8">
         <div className="pointer-events-none absolute -right-24 -top-32 size-80 rounded-full bg-chart-2/10 blur-3xl" />
         <div className="relative grid max-w-4xl gap-5">
           <div className="flex flex-wrap items-center gap-2">
@@ -229,9 +229,9 @@ export function ApiDocsPage({ embedded = false }: { embedded?: boolean }) {
             <Badge variant="outline"><ShieldCheck /> Server to server</Badge>
           </div>
           <div className="grid gap-3">
-            <h1 className="max-w-3xl font-heading text-3xl font-semibold tracking-tight sm:text-5xl">
-              Put the full AdChecked workflow inside your application.
-            </h1>
+            <h2 className="max-w-3xl font-heading text-2xl font-semibold tracking-tight sm:text-4xl">
+              Integrate creative reviews
+            </h2>
             <p className="max-w-3xl text-base leading-7 text-muted-foreground sm:text-lg">
               Submit new creatives or list an authorized offer’s existing reviews with traffic-light results,
               concise explanations, thumbnails, streaming media, and full reports.
@@ -282,7 +282,7 @@ export function ApiDocsPage({ embedded = false }: { embedded?: boolean }) {
             This allows browser access with that partner’s key; it does not grant access to another partner’s reviews.
           </CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-3 text-sm leading-6">
+        <CardContent className="grid min-w-0 gap-3 wrap-anywhere text-sm leading-6">
           <p>
             Resolve returned media_url and frame url fields against <code>https://api.adchecked.com</code>.
             Media uses <code>/api/v1/reviews/&#123;review_id&#125;/media</code>; frames use

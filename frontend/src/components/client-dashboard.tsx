@@ -1,3 +1,5 @@
+import { ReviewMetric, DecisionLayerLine } from './review-metrics';
+import { PasswordInput } from '@/components/ui/password-input';
 import { CreativeDownloadButton } from './creative-download';
 import { CreativeTextPanel } from './creative-text';
 import { listWorkspaceVerticals } from '@/lib/workspace-api';
@@ -28,6 +30,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 import { Link, useNavigate, useParams, useRouterState } from '@tanstack/react-router';
 import {
   AlertCircle,
+  BookOpen,
   CarFront,
   Check,
   CheckCircle2,
@@ -306,7 +309,7 @@ export function ClientPortalGate({ children }: { children: ReactNode }) {
   if (!session) {
     return (
       <div className="grid min-h-screen place-items-center bg-muted/30 p-4 text-foreground">
-        <Card className="w-full max-w-md shadow-lg">
+        <Card className="w-full max-w-md shadow-lg [--card-spacing:--spacing(6)]">
           <CardHeader>
             <span className="mb-2 grid size-11 place-items-center rounded-xl bg-primary text-primary-foreground">
               <ScanSearch className="size-5" strokeWidth={2.2} />
@@ -322,6 +325,7 @@ export function ClientPortalGate({ children }: { children: ReactNode }) {
                 <Label htmlFor="client-username">Email or username</Label>
                 <Input
                   id="client-username"
+                  className="h-11"
                   value={username}
                   autoComplete="username"
                   autoFocus
@@ -331,22 +335,19 @@ export function ClientPortalGate({ children }: { children: ReactNode }) {
               </div>
               <div className="grid gap-2">
                 <Label htmlFor="client-password">Password</Label>
-                <Input
+                <PasswordInput
                   id="client-password"
-                  type="password"
                   value={password}
                   autoComplete="current-password"
                   disabled={isSigningIn}
                   onChange={(event) => setPassword(event.currentTarget.value)}
                 />
               </div>
-              <Button type="submit" size="lg" disabled={isSigningIn || !username.trim() || !password}>
+              <Button type="submit" className="h-11" size="lg" disabled={isSigningIn || !username.trim() || !password}>
                 {isSigningIn ? <LoaderCircle className="animate-spin" /> : <KeyRound />}
                 {isSigningIn ? 'Signing in' : 'Sign in'}
               </Button>
             </form>
-            <a href="/signup" className="mt-4 flex justify-center text-sm font-medium underline underline-offset-4">Create your account</a>
-            <a href="/demo" className="mt-4 flex justify-center rounded-lg border px-4 py-3 text-sm font-medium hover:bg-muted">Explore the demo</a>
             {error ? (
               <Alert variant="destructive" className="mt-4">
                 <AlertCircle />
@@ -354,6 +355,8 @@ export function ClientPortalGate({ children }: { children: ReactNode }) {
                 <AlertDescription>{error}</AlertDescription>
               </Alert>
             ) : null}
+            <a href="/signup" className="mt-4 flex justify-center text-sm font-medium underline underline-offset-4">Create your account</a>
+            <a href="/demo" className="mt-4 flex justify-center rounded-lg border px-4 py-3 text-sm font-medium hover:bg-muted">Explore the demo</a>
           </CardContent>
         </Card>
       </div>
@@ -378,6 +381,8 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
   const [preferences, setPreferences] = useState<ClientPreferences>(() => readClientPreferences());
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set(shared ? [`shared:${shared.token}`] : []));
   const [expandedCreatives, setExpandedCreatives] = useState<Set<string>>(new Set());
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [resultFilter, setResultFilter] = useState<ResultFilter>(shared ? 'all' : preferences.defaultResultFilter);
@@ -415,7 +420,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
       if (statusFilter !== 'all' && decisionStatus(review) !== statusFilter) return false;
       if (resultFilter !== 'all' && effectiveReviewStatus(review) !== resultFilter) return false;
       if (!normalizedSearch) return true;
-      return `${review.file_name} ${review.issue_summary ?? ''}`.toLocaleLowerCase().includes(normalizedSearch);
+      return `${formatBatchTitle(group)} ${review.file_name} ${review.issue_summary ?? ''} ${review.preview.summary ?? ''}`.toLocaleLowerCase().includes(normalizedSearch);
     });
     if (!visibleReviews.length) return [];
     const colorFilter = activeBatchColorFilters[group.id] ?? 'all';
@@ -530,6 +535,16 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
     });
   }
 
+  const activeFilters = [statusFilter, resultFilter, batchFilter].filter(value => value !== 'all').length;
+  const isFiltered = Boolean(search || activeFilters || hasBatchColorFilters);
+  function resetFilters() {
+    setSearch('');
+    setStatusFilter('all');
+    setResultFilter('all');
+    setBatchFilter('all');
+    setBatchColorFilters(null);
+  }
+
   function changeReviewView(reviewView: ClientReviewView) {
     setPreferences((current) => {
       const next = { ...current, reviewView };
@@ -551,52 +566,65 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
     <ClientPortalFrame workspaceName={selectedPortal?.display_name}>
       {selectedPortal ? (
         <div className="grid gap-4">
-          <section className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+          <section className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <p className="text-sm font-medium text-muted-foreground">Creative decisions</p>
-              <h1 className="font-heading text-3xl font-semibold tracking-tight">{shared ? shared.title : 'Review queue'}</h1>
+              <p className="hidden text-sm font-medium text-muted-foreground sm:block">Creative decisions</p>
+              <h1 className="font-heading wrap-anywhere text-2xl font-semibold tracking-tight sm:text-3xl">{shared ? shared.title : 'Review queue'}</h1>
               <p className="mt-1 text-sm text-muted-foreground">{shared ? 'The creatives from your shared link, ready to review in your workspace.' : session.role === 'publisher' ? 'Review your batches, release them to your advertiser, then send the batch links by email.' : 'Review each creative, apply your final decision, and inspect every finding.'}</p>
               {shared ? <div className="mt-2 flex flex-wrap items-center gap-3 text-sm"><CreativeDownloadButton token={shared.token} /><Link to="/client/reviews" className="font-medium underline underline-offset-4">Show all creatives</Link><a href={`/share/${encodeURIComponent(shared.token)}`} className="text-muted-foreground underline underline-offset-4">Back to shared preview</a></div> : null}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            {selectedQuery?.data ? <div className="flex flex-wrap items-center gap-2">
               <MetricBadge label="total" value={reviews.length} />
               <MetricBadge label="red" tone="danger" value={statusCounts.red} />
               <MetricBadge label="yellow" tone="warning" value={statusCounts.yellow} />
               <MetricBadge label="green" tone="success" value={statusCounts.green} />
-            </div>
+            </div> : null}
           </section>
 
           {shared && selectedQuery?.data && 'unavailable_count' in selectedQuery.data && Number(selectedQuery.data.unavailable_count) > 0 ? <p role="status" className="rounded-lg border p-3 text-sm text-muted-foreground">Some shared creatives are no longer available or are outside your account’s access.</p> : null}
 
-          <section className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 xl:grid-cols-4" aria-label="Decision summary">
-            <QueueMetric icon={Files} label="Unique creatives" value={reviews.length} detail={shared ? 'From shared link' : `${allGroups.length} batch${allGroups.length === 1 ? '' : 'es'}`} />
-            <QueueMetric icon={CheckCircle2} label="Current green" value={statusCounts.green} detail={`${counts.approved} approved`} tone="success" />
-            <QueueMetric icon={Clock3} label="Needs decision" value={counts.pending} detail={counts.pending ? 'Waiting for client review' : 'Everything reviewed'} tone="warning" />
-            <QueueMetric icon={Sparkles} label="Decision overrides" value={decisionOverrides} detail="Different from AdChecked recommendation" tone="danger" />
-          </section>
+          {selectedQuery?.data && reviews.length > 0 ? (
+            <>
+              <Button type="button" variant="outline" className="h-10 justify-between sm:hidden" aria-expanded={summaryOpen} aria-controls="queue-summary" onClick={() => setSummaryOpen(!summaryOpen)}>
+                {counts.pending} pending · {counts.approved + counts.disapproved} reviewed
+                <span className="flex items-center gap-1 text-xs text-muted-foreground">Summary <ChevronDown className={cn(summaryOpen && 'rotate-180')} /></span>
+              </Button>
+              <div id="queue-summary" className={cn('gap-4 sm:grid', summaryOpen ? 'grid' : 'hidden')}>
+                <section className="grid gap-px overflow-hidden rounded-xl border bg-border grid-cols-2 xl:grid-cols-4" aria-label="Decision summary">
+                  <ReviewMetric icon={Files} label="Unique creatives" value={reviews.length} detail={shared ? 'From shared link' : `${allGroups.length} batch${allGroups.length === 1 ? '' : 'es'}`} />
+                  <ReviewMetric icon={CheckCircle2} label="Current green" value={statusCounts.green} detail={`${counts.approved} approved`} tone="success" />
+                  <ReviewMetric icon={Clock3} label="Needs decision" value={counts.pending} detail={counts.pending ? 'Awaiting advertiser' : 'Everything reviewed'} tone="warning" />
+                  <ReviewMetric icon={Sparkles} label="Decision overrides" value={decisionOverrides} detail="Different from AI" tone="danger" />
+                </section>
 
-          <section className="grid gap-3 rounded-xl border bg-card p-3 shadow-xs lg:grid-cols-2" aria-label="Result layers">
-            <DecisionLayerLine
-              label="Final client decisions"
-              values={[
-                { label: 'Approved', tone: 'success', value: counts.approved },
-                { label: 'Pending', tone: 'warning', value: counts.pending },
-                { label: 'Disapproved', tone: 'danger', value: counts.disapproved },
-              ]}
-            />
-            <DecisionLayerLine
-              label="Original AdChecked assessment"
-              values={[
-                { label: 'Green', tone: 'success', value: aiStatusCounts.green },
-                { label: 'Yellow', tone: 'warning', value: aiStatusCounts.yellow },
-                { label: 'Red', tone: 'danger', value: aiStatusCounts.red },
-              ]}
-            />
-            <p className="text-xs text-muted-foreground lg:col-span-2">Results start with AdChecked’s assessment. Approval turns them green; disapproval turns them red. Pending means awaiting the advertiser’s decision.</p>
-          </section>
+                <section className="grid gap-3 rounded-xl border bg-card p-3 shadow-xs lg:grid-cols-2" aria-label="Result layers">
+                  <DecisionLayerLine
+                    label="Final client decisions"
+                    values={[
+                      { label: 'Approved', tone: 'success', value: counts.approved },
+                      { label: 'Pending', tone: 'warning', value: counts.pending },
+                      { label: 'Disapproved', tone: 'danger', value: counts.disapproved },
+                    ]}
+                  />
+                  <DecisionLayerLine
+                    label="Original AdChecked assessment"
+                    values={[
+                      { label: 'Green', tone: 'success', value: aiStatusCounts.green },
+                      { label: 'Yellow', tone: 'warning', value: aiStatusCounts.yellow },
+                      { label: 'Red', tone: 'danger', value: aiStatusCounts.red },
+                    ]}
+                  />
+                  <p className="text-xs text-muted-foreground lg:col-span-2">Results start with AdChecked’s assessment. Approval turns a result green and disapproval turns it red. Pending creatives still need a decision.</p>
+                </section>
+              </div>
+            </>
+          ) : null}
 
-          <section aria-label="Review filters" className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-2 shadow-xs">
-            <div className="flex flex-wrap items-center gap-2">
+          <section
+            aria-label={isSelecting ? 'Selection and filters' : 'Review filters'}
+            className={cn('flex flex-wrap items-center gap-2 rounded-xl border bg-card p-2 shadow-xs', isSelecting && 'max-sm:[&>:not(:first-child)]:hidden')}
+          >
+            <div role="group" aria-label="Select creatives" className={cn('flex flex-wrap items-center gap-2', isSelecting && 'max-xl:basis-full max-sm:gap-1.5 max-sm:[&_button]:h-9 max-sm:[&_button]:px-2')}>
               {isSelecting ? (
                 <>
                   <Button type="button" size="sm" variant="outline" onClick={() => setSelection(null)}><X />Cancel</Button>
@@ -611,69 +639,78 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                     <CheckCircle2 />Select all
                   </Button>
                   <span className="text-xs tabular-nums text-muted-foreground" role="status" aria-live="polite">{selectedReviewIds.length} selected</span>
-                  {session.role === 'publisher' && selectedReviewIds.length > 0 && selectedReviewIds.length <= 100 ? <ReleaseButton
-                    jobIds={selectedReviewIds}
-                    clientId={selectedPortal.client_id}
-                    hasReleased={reviews.some(review => selectedReviewIds.includes(review.job_id) && review.released)}
-                    emailBatchIds={selectedBatchIds.length <= 10 ? selectedBatchIds : undefined}
-                    label="Release selected"
-                    disabled={selectionHasProcessingBatch}
-                    size="sm"
-                  /> : null}
-                  {selectedReviewIds.length ? <ShareButton jobIds={selectedReviewIds} clientId={selectedPortal.client_id} label="Share selected" size="sm" disabled={session.role === 'publisher' && reviews.some(review => selectedReviewIds.includes(review.job_id) && review.released === false)} /> : null}
-                  {session.role === 'publisher' && selectedBatchIds.length ? <EmailBatchesButton
-                    clientId={selectedPortal.client_id}
-                    initialBatchIds={selectedBatchIds}
-                    disabled={selectedBatchIds.length > 10 || selectedBatchesHavePrivateCreatives || selectionHasProcessingBatch}
-                    title={selectedBatchIds.length > 10 ? 'Select up to 10 whole batches for one email' : selectedBatchesHavePrivateCreatives ? 'Release the selected batches before emailing' : `Email ${selectedBatchIds.length} whole batch${selectedBatchIds.length === 1 ? '' : 'es'}`}
-                  /> : null}
+                  {selectedReviewIds.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-2 max-sm:gap-1.5">
+                      {session.role === 'publisher' && selectedReviewIds.length <= 100 ? <ReleaseButton
+                        jobIds={selectedReviewIds}
+                        clientId={selectedPortal.client_id}
+                        hasReleased={reviews.some(review => selectedReviewIds.includes(review.job_id) && review.released)}
+                        emailBatchIds={selectedBatchIds.length <= 10 ? selectedBatchIds : undefined}
+                        label="Release"
+                        disabled={selectionHasProcessingBatch}
+                        size="sm"
+                      /> : null}
+                      <ShareButton jobIds={selectedReviewIds} clientId={selectedPortal.client_id} label="Share" size="sm" disabled={session.role === 'publisher' && reviews.some(review => selectedReviewIds.includes(review.job_id) && review.released === false)} />
+                      {session.role === 'publisher' && selectedBatchIds.length ? <EmailBatchesButton
+                        clientId={selectedPortal.client_id}
+                        initialBatchIds={selectedBatchIds}
+                        disabled={selectedBatchIds.length > 10 || selectedBatchesHavePrivateCreatives || selectionHasProcessingBatch}
+                        title={selectedBatchIds.length > 10 ? 'Select up to 10 whole batches for one email' : selectedBatchesHavePrivateCreatives ? 'Release the selected batches before emailing' : `Email ${selectedBatchIds.length} whole batch${selectedBatchIds.length === 1 ? '' : 'es'}`}
+                      /> : null}
+                    </div>
+                  ) : null}
                 </>
               ) : (
-                <Button type="button" size="sm" variant="outline" disabled={!visibleReviewIds.length} onClick={() => setSelection({ scope: selectionScope, ids: new Set() })}>
+                <Button type="button" size="sm" variant="outline" className="h-9" disabled={!visibleReviewIds.length} onClick={() => setSelection({ scope: selectionScope, ids: new Set() })}>
                   <CheckCircle2 />Select
                 </Button>
               )}
             </div>
-            <div className="relative min-w-40 flex-[1_1_12rem]">
+            <div className="relative min-w-0 flex-[1_1_11rem] max-sm:order-first max-sm:basis-full">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input aria-label="Search creatives" className="h-9 border-0 bg-muted/45 pl-9 shadow-none focus-visible:bg-background" value={search} placeholder="Search creatives by filename or review summary…" onChange={(event) => setSearch(event.currentTarget.value)} />
+              <Input type="search" aria-label="Search creatives" className="h-9 border-0 bg-muted/45 pl-9 shadow-none focus-visible:bg-background" value={search} placeholder="Search files, batches or summaries…" onChange={(event) => setSearch(event.currentTarget.value)} />
             </div>
-            <CompactFilterMenu
-              icon={<SlidersHorizontal />}
-              label="Decision"
-              onChange={setStatusFilter}
-              options={[
-                { count: counts.all, label: 'All', value: 'all' },
-                { count: counts.pending, label: 'Pending', value: 'pending' },
-                { count: counts.approved, label: 'Approved', value: 'approved' },
-                { count: counts.disapproved, label: 'Disapproved', value: 'disapproved' },
-              ]}
-              value={statusFilter}
-            />
-            <CompactFilterMenu
-              icon={<ShieldCheck />}
-              label="Result"
-              onChange={setResultFilter}
-              options={[
-                { count: reviews.length, label: 'All colors', value: 'all' },
-                { count: statusCounts.green, label: 'Green', value: 'green' },
-                { count: statusCounts.yellow, label: 'Yellow', value: 'yellow' },
-                { count: statusCounts.red, label: 'Red', value: 'red' },
-              ]}
-              value={resultFilter}
-            />
-            <CompactFilterMenu
-              icon={<Layers3 />}
-              label="Batches"
-              onChange={setBatchFilter}
-              options={[
-                { count: allGroups.length, label: 'All batches', value: 'all' },
-                { count: uncheckedBatches, label: 'Needs review', value: 'unchecked' },
-                { count: checkedBatches, label: 'Reviewed', value: 'checked' },
-              ]}
-              value={batchFilter}
-            />
-            <div className="flex items-center rounded-md border bg-background p-0.5" aria-label="Creative layout">
+            <Button variant={activeFilters ? 'selected' : 'outline'} size="sm" className="h-9 sm:hidden" aria-controls="queue-filters" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>
+              <SlidersHorizontal />Filters{activeFilters ? ` (${activeFilters})` : ''}
+            </Button>
+            <div id="queue-filters" className={cn('order-last basis-full flex-wrap gap-2 sm:contents', filtersOpen ? 'flex' : 'hidden')}>
+              <CompactFilterMenu
+                icon={<SlidersHorizontal />}
+                label="Decision"
+                onChange={setStatusFilter}
+                options={[
+                  { count: counts.all, label: 'All', value: 'all' },
+                  { count: counts.pending, label: 'Pending', value: 'pending' },
+                  { count: counts.approved, label: 'Approved', value: 'approved' },
+                  { count: counts.disapproved, label: 'Disapproved', value: 'disapproved' },
+                ]}
+                value={statusFilter}
+              />
+              <CompactFilterMenu
+                icon={<ShieldCheck />}
+                label="Result"
+                onChange={setResultFilter}
+                options={[
+                  { count: reviews.length, label: 'All colors', value: 'all' },
+                  { count: statusCounts.green, label: 'Green', value: 'green' },
+                  { count: statusCounts.yellow, label: 'Yellow', value: 'yellow' },
+                  { count: statusCounts.red, label: 'Red', value: 'red' },
+                ]}
+                value={resultFilter}
+              />
+              <CompactFilterMenu
+                icon={<Layers3 />}
+                label="Batches"
+                onChange={setBatchFilter}
+                options={[
+                  { count: allGroups.length, label: 'All batches', value: 'all' },
+                  { count: uncheckedBatches, label: 'Needs review', value: 'unchecked' },
+                  { count: checkedBatches, label: 'Reviewed', value: 'checked' },
+                ]}
+                value={batchFilter}
+              />
+            </div>
+            <div className="flex items-center rounded-md border bg-background p-0.5 max-sm:ml-auto max-sm:[&_button]:size-8" aria-label="Creative layout">
               <Button
                 type="button"
                 size="icon-xs"
@@ -697,18 +734,12 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                 <Rows3 />
               </Button>
             </div>
-            {(search || statusFilter !== 'all' || resultFilter !== 'all' || batchFilter !== 'all' || hasBatchColorFilters) ? (
-              <Button type="button" size="sm" variant="ghost" aria-label="Clear filters" onClick={() => {
-                setSearch('');
-                setStatusFilter('all');
-                setResultFilter('all');
-                setBatchFilter('all');
-                setBatchColorFilters(null);
-              }}>
+            {isFiltered ? (
+              <Button type="button" size="sm" variant="ghost" aria-label="Clear filters" onClick={resetFilters}>
                 <X />Clear filters
               </Button>
             ) : null}
-            <Button type="button" size="icon-sm" variant="ghost" aria-label="Refresh reviews" title="Refresh reviews" disabled={selectedQuery?.isFetching} onClick={() => void selectedQuery?.refetch()}>
+            <Button type="button" size="icon-sm" variant="ghost" className="max-sm:size-9" aria-label="Refresh reviews" title="Refresh reviews" disabled={selectedQuery?.isFetching} onClick={() => void selectedQuery?.refetch()}>
               <RefreshCw className={cn(selectedQuery?.isFetching && 'animate-spin')} />
             </Button>
           </section>
@@ -724,6 +755,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
             <div className="grid gap-3"><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></div>
           ) : visibleGroups.length ? (
             <div className="grid gap-3">
+              {isFiltered ? <p role="status" className="text-sm text-muted-foreground">Showing {visibleReviewIds.length} of {reviews.length} creatives</p> : null}
               {visibleGroups.map((group) => {
                 const wholeGroup = allGroups.find(batch => batch.id === group.id) ?? group;
                 const hasPrivateCreatives = wholeGroup.reviews.some(review => review.released === false);
@@ -738,7 +770,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                   .filter((review) => !review.decision && aiDecision(review) === 'approved')
                   .map((review) => review.job_id);
                 return (
-                  <Card key={group.id} className="overflow-hidden py-0">
+                  <Card key={group.id} className="gap-0 overflow-hidden py-0">
                     <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 transition-colors hover:bg-muted/35">
                       <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-2">
                         {isSelecting ? (
@@ -802,8 +834,8 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                       /> : null}
                       <div aria-label="Group results" className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs tabular-nums text-muted-foreground">
                         <BatchResultBar label={formatBatchTitle(group)} green={green} yellow={yellow} red={red} />
-                        {isExpanded && session.role !== 'publisher' ? (
-                          <Button type="button" size="xs" variant="success" className="ml-1" disabled={!recommendedPending.length || bulkMutation.isPending} onClick={() => bulkMutation.mutate({ clientId: selectedPortal.client_id, jobIds: recommendedPending })}>
+                        {isExpanded && session.role !== 'publisher' && recommendedPending.length > 0 ? (
+                          <Button type="button" size="xs" variant="success" className="ml-1" disabled={bulkMutation.isPending} onClick={() => bulkMutation.mutate({ clientId: selectedPortal.client_id, jobIds: recommendedPending })}>
                             {bulkMutation.isPending ? <LoaderCircle className="animate-spin" /> : <Check />}
                             Approve recommendations ({recommendedPending.length})
                           </Button>
@@ -856,7 +888,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                           'grid items-start',
                           preferences.density === 'compact' ? 'gap-1.5' : 'gap-3',
                           preferences.reviewView === 'grid'
-                            ? 'grid-cols-[repeat(auto-fit,minmax(min(22rem,100%),1fr))]'
+                            ? 'grid-cols-[repeat(auto-fill,minmax(min(22rem,100%),1fr))]'
                             : 'grid-cols-1'
                         )}>
                           {group.reviews.map((review) => (
@@ -892,11 +924,21 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
               })}
             </div>
           ) : (
-            <div className="grid min-h-52 place-items-center rounded-xl border border-dashed bg-card p-6 text-center">
+            <div role="status" className="grid min-h-52 place-items-center rounded-xl border border-dashed bg-card p-6 text-center">
               <div className="grid max-w-sm gap-2">
                 <FileText className="mx-auto size-7 text-muted-foreground" />
-                <p className="font-medium">{shared && !reviews.length ? 'No shared creatives available' : 'No creatives match the current filters'}</p>
-                <p className="text-sm text-muted-foreground">{shared && !reviews.length ? 'These creatives may have been removed or your account may not have access.' : 'Try changing the status, review state, or search.'}</p>
+                {reviews.length ? <>
+                  <p className="font-medium">No creatives match the current filters</p>
+                  <Button variant="outline" className="mx-auto" onClick={resetFilters}>Show all creatives</Button>
+                </> : shared ? <>
+                  <p className="font-medium">No shared creatives available</p>
+                  <p className="text-sm text-muted-foreground">These creatives may have been removed or your account may not have access.</p>
+                </> : <>
+                  <p className="font-medium">No creatives yet</p>
+                  {session.role === 'publisher'
+                    ? <Link to="/client/uploads" className={buttonVariants({ className: 'mx-auto' })}><Upload />Upload creatives</Link>
+                    : <p className="text-sm text-muted-foreground">Creatives appear here when publishers release them for review.</p>}
+                </>}
               </div>
             </div>
           )}
@@ -924,7 +966,7 @@ export function ClientPortalFrame({ children, workspaceName }: {
     return localStore.getItem(CLIENT_SIDEBAR_OPEN_KEY) !== 'false';
   });
   const reviewQueueActive = pathname === '/client/reviews' || pathname.startsWith('/client/shared/')
-    || /^\/client\/[^/]+\/reviews\/[^/]+$/.test(pathname);
+    || /^\/client\/[^/]+\/(reviews|batches)\/[^/]+$/.test(pathname);
   const routeClientId = pathname.match(/^\/client\/([^/]+)\/(?:batches|reviews)\//)?.[1];
   const routePortal = session.portals.find((portal) => portal.client_id === routeClientId);
   const resolvedWorkspaceName = workspaceName
@@ -943,8 +985,8 @@ export function ClientPortalFrame({ children, workspaceName }: {
     <SidebarProvider open={sidebarOpen} onOpenChange={setSidebarOpen} className="bg-muted/20 text-foreground">
       <Sidebar collapsible="icon">
         <SidebarHeader className="p-3 group-data-[collapsible=icon]:p-2">
-          <div className="flex items-center gap-1">
-            <Link to="/client" className="flex h-10 min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-lg px-1.5 text-sidebar-foreground outline-none transition-[color,background-color,opacity] hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:opacity-0">
+          <div className="flex h-10 items-center gap-1">
+            <Link to="/client" aria-label="AdChecked workspace home" className="flex h-10 min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-lg px-1.5 text-sidebar-foreground outline-none transition-[color,background-color,opacity] hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:hidden">
               <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground"><ScanSearch className="size-4" strokeWidth={2.2} /></span>
               <span className="grid min-w-0 leading-tight group-data-[collapsible=icon]:hidden">
                 <span className="truncate font-heading text-sm font-semibold">AdChecked</span>
@@ -1013,7 +1055,7 @@ export function ClientPortalFrame({ children, workspaceName }: {
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                   {(availableVerticals.data ?? []).filter(row => row.enabled !== false).map(row => <SidebarMenuItem key={row.verticalId}>
-                    <SidebarMenuButton aria-current={pathname === `/client/verticals/${row.verticalId}` ? 'page' : undefined} isActive={pathname === `/client/verticals/${row.verticalId}`} tooltip={`${row.name} performance`} onClick={() => void navigate({ to: '/client/verticals/$verticalId', params: { verticalId: row.verticalId } })}><Gauge /><span>{row.name}</span></SidebarMenuButton>
+                    <SidebarMenuButton aria-current={pathname === `/client/verticals/${row.verticalId}` ? 'page' : undefined} isActive={pathname === `/client/verticals/${row.verticalId}`} tooltip={`${row.name} performance`} onClick={() => void navigate({ to: '/client/verticals/$verticalId', params: { verticalId: row.verticalId } })}>{row.verticalId === 'auto-insurance' ? <CarFront /> : row.verticalId === 'home-insurance' ? <Home /> : <Layers3 />}<span>{row.name}</span></SidebarMenuButton>
                   </SidebarMenuItem>)}
                 </SidebarMenu>
               </SidebarGroupContent>
@@ -1058,7 +1100,7 @@ export function ClientPortalFrame({ children, workspaceName }: {
         <SidebarFooter className="gap-3 border-t border-sidebar-border p-3 group-data-[collapsible=icon]:p-2">
           <nav aria-label="Account navigation">
             <SidebarMenu>
-              {canManageGuidelines ? <SidebarMenuItem><SidebarMenuButton aria-current={pathname === '/client/guidelines' ? 'page' : undefined} isActive={pathname === '/client/guidelines'} tooltip="Guidelines" onClick={() => void navigate({ to: '/client/guidelines' })}><Settings2 /><span>Guidelines</span></SidebarMenuButton></SidebarMenuItem> : null}
+              {canManageGuidelines ? <SidebarMenuItem><SidebarMenuButton aria-current={pathname === '/client/guidelines' ? 'page' : undefined} isActive={pathname === '/client/guidelines'} tooltip="Guidelines" onClick={() => void navigate({ to: '/client/guidelines' })}><BookOpen /><span>Guidelines</span></SidebarMenuButton></SidebarMenuItem> : null}
               {session.role !== 'publisher' ? (
                 <SidebarMenuItem>
                   <SidebarMenuButton aria-current={pathname === '/client/plan' ? 'page' : undefined} isActive={pathname === '/client/plan'} tooltip="Plan & usage" onClick={() => void navigate({ to: '/client/plan' })}>
@@ -1105,24 +1147,27 @@ export function ClientPortalFrame({ children, workspaceName }: {
         <SidebarRail />
       </Sidebar>
       <SidebarInset className="min-w-0 bg-muted/20">
-        <ClientMobileHeader />
-        <main className="min-w-0 p-4 sm:p-5 xl:p-6">{children}</main>
+        <ClientMobileHeader theme={theme} onToggleTheme={toggleTheme} />
+        <div className="min-w-0 p-4 sm:p-5 xl:p-6">{children}</div>
       </SidebarInset>
     </SidebarProvider>
   );
 }
 
-function ClientMobileHeader() {
+function ClientMobileHeader({ theme, onToggleTheme }: { theme: string; onToggleTheme: () => void }) {
   const { openMobile } = useSidebar();
   const label = openMobile ? 'Close navigation' : 'Open navigation';
 
   return (
     <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-background/90 px-4 backdrop-blur md:hidden">
-      <SidebarTrigger className="-ml-1" aria-label={label} title={label} />
+      <SidebarTrigger className="-ml-1" aria-expanded={openMobile} aria-haspopup="dialog" aria-label={label} title={label} />
       <Link to="/client" className="flex items-center gap-2 font-heading text-sm font-semibold">
         <ScanSearch className="size-4" strokeWidth={2.2} />
         AdChecked
       </Link>
+      <Button className="ml-auto size-10" variant="ghost" size="icon" onClick={onToggleTheme} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}>
+        {theme === 'dark' ? <Sun /> : <Moon />}
+      </Button>
     </header>
   );
 }
@@ -1133,7 +1178,7 @@ function ClientSidebarBorderTrigger() {
 
   return (
     <SidebarTrigger
-      className="absolute top-5 -right-3.5 z-30 hidden size-7 rounded-full border border-sidebar-border bg-background shadow-sm hover:bg-muted md:inline-flex"
+      className="absolute top-5 -right-3.5 z-30 hidden size-7 rounded-full border border-sidebar-border bg-background shadow-sm hover:bg-muted md:inline-flex group-data-[collapsible=icon]:top-3 group-data-[collapsible=icon]:right-2 group-data-[collapsible=icon]:size-8"
       aria-label={label}
       title={`${label} (Ctrl+B)`}
     />
@@ -1237,6 +1282,9 @@ function CreativeReviewCard({ clientId, density, isExpanded, isSaving: externall
         {view === 'list' ? <span className="text-xs tabular-nums text-muted-foreground max-[1199px]:justify-self-end">{review.preview.finding_count} finding{review.preview.finding_count === 1 ? '' : 's'}</span> : null}
         {view === 'list' ? <div className={session.role !== 'publisher' ? 'col-span-2 min-[1200px]:col-span-1' : undefined}>{session.role === 'publisher' ? <Badge variant="outline">{review.decision?.decision ?? 'Awaiting advertiser'}</Badge> : review.decision ? <ClientDecisionBadge decision={review.decision.decision} /> : <Badge variant="outline">Pending</Badge>}</div> : null}
         <div className={cn('min-w-0', view === 'grid' ? 'grid gap-3' : cn('flex flex-wrap items-center gap-2', session.role === 'publisher' ? 'justify-end' : 'col-span-2 min-[1200px]:col-span-1 min-[1200px]:justify-end'))}>
+          {view === 'grid' && density !== 'compact' && !isExpanded ? (
+            <p className="line-clamp-2 wrap-anywhere text-sm leading-5 text-muted-foreground">{review.issue_summary || review.preview.summary}</p>
+          ) : null}
           {view === 'grid' ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -1401,7 +1449,7 @@ function ClientReviewDetail() {
   const { evidence_frames: evidenceFrames, google_drive_url: googleDriveUrl, report, review } = query.data;
   return (
     <ClientPortalFrame>
-      <div className="grid gap-5">
+      <div className="mx-auto grid max-w-7xl gap-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link to="/client/reviews" className={buttonVariants({ variant: 'outline', size: 'sm' })} onClick={() => sessionStore.setItem(SELECTED_CLIENT_KEY, clientId)}>Back to reviews</Link>
           <div className="flex flex-wrap gap-2"><ShareButton jobIds={[jobId]} clientId={clientId} />{session.role !== 'publisher' ? <DecisionControl clientId={clientId} review={review} isSaving={decisionMutation.isPending} onDecide={(input) => decisionMutation.mutateAsync(input)} /> : <Badge variant="outline">{review.decision?.decision ?? 'Awaiting advertiser'}</Badge>}</div>
@@ -1414,15 +1462,17 @@ function ClientReviewDetail() {
             <CardAction className="max-sm:mt-1"><AiRecommendation status={review.ai_status} /></CardAction>
           </CardHeader>
           <CardContent className="flex flex-col gap-4 sm:flex-row">
-            <CreativeThumbnail
-              alt={`Preview of ${review.file_name}`}
-              className="h-36 w-28 sm:h-40 sm:w-32"
-              clientId={clientId}
-              driveUrl={googleDriveUrl}
-              fileName={review.file_name}
-              jobId={review.job_id}
-              mediaKind={review.media_kind}
-            />
+            {review.media_kind !== 'copy_only' ? (
+              <CreativeThumbnail
+                alt={`Preview of ${review.file_name}`}
+                className="h-36 w-28 sm:h-40 sm:w-32"
+                clientId={clientId}
+                driveUrl={googleDriveUrl}
+                fileName={review.file_name}
+                jobId={review.job_id}
+                mediaKind={review.media_kind}
+              />
+            ) : null}
             <div className="grid content-start gap-3">
               <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{report.summary}</p>
               <div className="flex flex-wrap gap-2"><StatusBadge status={effectiveReviewStatus(review)} />{effectiveReviewStatus(review) !== review.ai_status ? <Badge variant="outline">AdChecked: {statusLabel(review.ai_status)}</Badge> : null}{review.decision ? <ClientDecisionBadge decision={review.decision.decision} /> : <Badge variant="outline">Pending</Badge>}<Badge variant="outline">{report.findings.length} finding{report.findings.length === 1 ? '' : 's'}</Badge>{isClientOverride(review) ? <Badge variant="secondary">Different from recommendation</Badge> : null}</div>
@@ -1668,7 +1718,7 @@ function DecisionNoteEditor({ initialNote, isSaving, onCancel, onSave, pending, 
 
   return (
     <form
-      className="grid w-full min-w-72 max-w-xl gap-2 rounded-lg border bg-background p-3 text-left shadow-sm"
+      className="grid w-full min-w-0 max-w-xl gap-2 rounded-lg border bg-background p-3 text-left shadow-sm"
       onSubmit={(event) => {
         event.preventDefault();
         onSave(note.trim());
@@ -1758,7 +1808,7 @@ function CompactFilterMenu<T extends string>({ icon, label, onChange, options, v
   return (
     <Menu.Root>
       <Menu.Trigger
-        className={cn(buttonVariants({ size: 'sm', variant: value === options[0]?.value ? 'outline' : 'selected' }), 'shrink-0')}
+        className={cn(buttonVariants({ size: 'sm', variant: value === options[0]?.value ? 'outline' : 'selected' }), 'h-9 max-sm:grow')}
         aria-label={`${label}: ${selected?.label ?? ''}`}
       >
         {icon}
@@ -1794,30 +1844,6 @@ function MetricBadge({ label, tone = 'neutral', value }: { label: string; tone?:
   return <Badge variant="outline" className={cn('px-2.5 py-1 tabular-nums', tone === 'danger' && 'border-red-600/35 bg-red-500/10 text-red-700 dark:text-red-300', tone === 'warning' && 'border-yellow-600/35 bg-yellow-400/10 text-yellow-700 dark:text-yellow-300', tone === 'success' && 'border-emerald-600/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300')}>{value} {label}</Badge>;
 }
 
-function QueueMetric({ detail, icon: Icon, label, tone = 'neutral', value }: {
-  detail: string;
-  icon: typeof Files;
-  label: string;
-  tone?: 'danger' | 'neutral' | 'success' | 'warning';
-  value: number;
-}) {
-  return (
-    <div className="flex items-start gap-3 bg-card p-4">
-      <span className={cn(
-        'grid size-9 shrink-0 place-items-center rounded-lg border bg-muted/40 text-muted-foreground',
-        tone === 'success' && 'border-emerald-600/30 bg-emerald-500/10 text-emerald-700',
-        tone === 'warning' && 'border-yellow-600/30 bg-yellow-400/10 text-yellow-700',
-        tone === 'danger' && 'border-red-600/30 bg-red-500/10 text-red-700',
-      )}><Icon className="size-4" /></span>
-      <span className="min-w-0">
-        <span className="block text-xs font-medium text-muted-foreground">{label}</span>
-        <span className="block text-2xl font-semibold tabular-nums tracking-tight">{value}</span>
-        <span className="block truncate text-xs text-muted-foreground">{detail}</span>
-      </span>
-    </div>
-  );
-}
-
 function BatchResultBar({ label, green, yellow, red }: { label: string; green: number; yellow: number; red: number }) {
   const [open, setOpen] = useState(false);
   const total = green + yellow + red;
@@ -1850,33 +1876,6 @@ function BatchResultBar({ label, green, yellow, red }: { label: string; green: n
       </Popover.Popup>
     </Popover.Positioner></Popover.Portal>
   </Popover.Root>;
-}
-
-function DecisionLayerLine({ label, values }: {
-  label: string;
-  values: Array<{ label: string; tone: 'danger' | 'success' | 'warning'; value: number }>;
-}) {
-  const total = values.reduce((sum, item) => sum + item.value, 0);
-  return (
-    <div className="grid gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{label}</span>
-        <span className="text-xs tabular-nums text-muted-foreground">{total} results</span>
-      </div>
-      <div className="flex h-2 overflow-hidden rounded-full bg-muted" role="img" aria-label={`${label}: ${values.map((item) => `${item.value} ${item.label}`).join(', ')}`}>
-        {values.map((item) => item.value ? (
-          <span
-            key={item.label}
-            className={cn(item.tone === 'success' && 'bg-emerald-500', item.tone === 'warning' && 'bg-yellow-400', item.tone === 'danger' && 'bg-red-500')}
-            style={{ width: `${total ? (item.value / total) * 100 : 0}%` }}
-          />
-        ) : null)}
-      </div>
-      <div className="flex flex-wrap gap-3 text-xs">
-        {values.map((item) => <span key={item.label} className="flex items-center gap-1.5"><span className={cn('size-2 rounded-full', item.tone === 'success' && 'bg-emerald-500', item.tone === 'warning' && 'bg-yellow-400', item.tone === 'danger' && 'bg-red-500')} /><span className="text-muted-foreground">{item.label}</span><span className="font-semibold tabular-nums">{item.value}</span></span>)}
-      </div>
-    </div>
-  );
 }
 
 function AiRecommendation({ status }: { status: OverallStatus }) {
