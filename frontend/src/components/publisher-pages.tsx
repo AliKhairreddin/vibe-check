@@ -102,8 +102,39 @@ export function PublisherUploadsPage() {
       disabled={!verticals.data?.length}
       options={[{ value: '', label: 'Choose the vertical for these creatives' }, ...(verticals.data ?? []).map(row => ({ value: row.verticalId, label: row.name }))]}
     /><p className="text-xs text-muted-foreground">Applies to every file in this upload. Submit different verticals separately.</p>{verticals.error ? <p role="alert" className="text-sm text-destructive">{verticals.error.message}</p> : !verticals.data ? <p className="text-sm">Loading active verticals…</p> : !verticals.data.length ? <p className="text-sm text-muted-foreground">Your advertiser has not activated a vertical yet. Ask them to configure Guidelines before uploading.</p> : null}</div><details className="rounded-xl border p-4"><summary className="cursor-pointer text-sm font-medium">Additional review context</summary><div className="mt-4 grid gap-4"><div className="grid gap-2"><Label htmlFor="publisher-notes">Product or brand notes</Label><Textarea id="publisher-notes" name="notes" maxLength={10000} /></div><div className="grid gap-2"><Label htmlFor="publisher-transcript">Manual transcript (optional)</Label><Textarea id="publisher-transcript" name="manual_transcript" maxLength={50000} /></div><div className="grid gap-2"><Label htmlFor="publisher-frame">Frame interval (seconds)</Label><Input id="publisher-frame" name="frame_interval_seconds" type="number" min="0.5" max="10" step="0.5" defaultValue="1" /></div><label className="flex items-center gap-2 text-sm"><Checkbox name="scene_detection" />Also inspect scene changes</label></div></details><Button className="w-fit" type="submit" disabled={!verticals.data?.some(row => row.verticalId === vertical)}>{busy ? <LoaderCircle className="animate-spin" /> : <Upload />}{busy ? 'Uploading…' : 'Submit for review'}</Button></fieldset>{message ? <p role="status" className="text-sm">{message}</p> : null}{error ? <p role="alert" className="whitespace-pre-wrap text-sm text-destructive">{error}</p> : null}</form></CardContent></Card>
-    <section className="grid gap-3"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold">Your submissions</h2><p className="mt-1 text-sm text-muted-foreground">Track upload progress here. Open Review queue to release batches and send email.</p><Link to="/client/reviews" className={buttonVariants({ size: 'sm', variant: 'outline', className: 'mt-3' })}>Review batches</Link></div></div>
-    {query.isLoading ? <p>Loading submissions…</p> : query.error ? <p role="alert" className="text-destructive">{query.error.message}</p> : !query.data?.length ? <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">Your submitted creatives will appear here.</div> : query.data.map(row => <div key={row.jobId} className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-4"><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{row.fileName}</p><p className="mt-1 text-xs text-muted-foreground">{row.message} {row.status !== 'complete' && row.status !== 'failed' ? `· ${row.progress}%` : ''}</p></div><Badge variant="secondary">{verticals.data?.find(item => item.verticalId === row.vertical)?.name ?? verticalLabel(row.vertical ?? 'auto-insurance')}</Badge><Badge variant="outline">{row.status}</Badge>{row.status === 'complete' ? <><Badge variant={row.released ? 'secondary' : 'outline'}>{row.released ? 'Released' : 'Private'}</Badge><Link to="/client/$clientId/reviews/$jobId" params={{ clientId, jobId: row.jobId }} className={buttonVariants({ size: 'sm', variant: 'outline' })}>View review</Link></> : null}{!row.released && ['complete', 'failed'].includes(row.status) ? <DeleteSubmissionButton jobId={row.jobId} fileName={row.fileName} clientId={clientId} /> : null}</div>)}
+    <section className="grid min-w-0 gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-xl font-semibold">Your submissions</h2>
+        <Link to="/client/reviews" className={buttonVariants({ size: 'sm', variant: 'outline', className: 'max-sm:h-9' })}>Review batches</Link>
+        <p className="order-last basis-full text-sm text-muted-foreground">Track upload progress here. Open the review queue to release batches and send email.</p>
+      </div>
+      {query.isLoading ? <p role="status">Loading submissions…</p> : query.error ? (
+        <p role="alert" className="text-destructive">{query.error.message}</p>
+      ) : !query.data?.length ? (
+        <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">Your submitted creatives will appear here.</div>
+      ) : query.data.map(row => (
+        <div key={row.jobId} className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border bg-card p-4">
+          <div className="min-w-0 flex-[1_1_18rem] wrap-anywhere max-sm:basis-full">
+            <p className="text-sm font-medium">{row.fileName}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {row.message} {row.status !== 'complete' && row.status !== 'failed' ? `· ${row.progress}%` : ''}
+            </p>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Badge variant="secondary" className="h-auto max-w-full wrap-anywhere whitespace-normal">{verticals.data?.find(item => item.verticalId === row.vertical)?.name ?? verticalLabel(row.vertical ?? 'auto-insurance')}</Badge>
+            <Badge variant="outline" className="capitalize">{row.status}</Badge>
+            {row.status === 'complete' ? <Badge variant={row.released ? 'secondary' : 'outline'}>{row.released ? 'Released' : 'Private'}</Badge> : null}
+          </div>
+          {row.status === 'complete' || (row.status === 'failed' && !row.released) ? (
+            <div className="flex items-center gap-2 max-sm:[&_button]:h-9">
+              {row.status === 'complete' ? (
+                <Link to="/client/$clientId/reviews/$jobId" params={{ clientId, jobId: row.jobId }} className={buttonVariants({ size: 'sm', variant: 'outline', className: 'max-sm:h-9' })}>View review</Link>
+              ) : null}
+              {!row.released ? <DeleteSubmissionButton jobId={row.jobId} fileName={row.fileName} clientId={clientId} /> : null}
+            </div>
+          ) : null}
+        </div>
+      ))}
     </section></div></ClientPortalFrame>;
 }
 export function ClientSharedLinksPage() {
