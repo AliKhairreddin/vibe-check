@@ -14,6 +14,7 @@ import { Switch } from './ui/switch';
 import { Badge } from './ui/badge';
 import { getWorkspaceGuidelines, saveWorkspaceGuidelines, importWorkspaceGuidelines, organizeWorkspaceGuidelines, type GuidelineImport, type OrganizedGuidelines, listWorkspaceVerticals, saveWorkspaceVertical, type WorkspaceVertical } from '@/lib/workspace-api';
 import { isDemo } from '@/lib/demo';
+import { requestJson } from '@/lib/api';
 import type { OfferOverride, OfferProfile } from '@/lib/api';
 
 function verticalProfile(vertical: WorkspaceVertical): OfferProfile {
@@ -23,6 +24,16 @@ function verticalProfile(vertical: WorkspaceVertical): OfferProfile {
 }
 function PolicyForm({ clientId, initial, vertical, onDirtyChange }: { clientId: string; initial: OfferProfile; vertical?: WorkspaceVertical; onDirtyChange: (dirty: boolean) => void }) {
   const [saved, setSaved] = useState(initial);
+  const [revision, setRevision] = useState(0);
+  const history = useQuery({
+    queryKey: ['guideline-revision', clientId, vertical?.verticalId, revision],
+    queryFn: async () => {
+      const path = '/api/client/' + encodeURIComponent(clientId) + '/guidelines/versions/' + revision;
+      if (!vertical) return { profile: await requestJson<OfferProfile>(path), include: false };
+      const value = await requestJson<WorkspaceVertical>(path + '?vertical=' + encodeURIComponent(vertical.verticalId));
+      return { profile: verticalProfile(value), include: value.includeDefault };
+    }, enabled: revision > 0, retry: false,
+  });
   const [includeDefault, setIncludeDefault] = useState(vertical?.includeDefault ?? false);
   const [savedIncludeDefault, setSavedIncludeDefault] = useState(vertical?.includeDefault ?? false);
   const [guidelines, setGuidelines] = useState(initial.official_guidelines);
@@ -59,7 +70,7 @@ function PolicyForm({ clientId, initial, vertical, onDirtyChange }: { clientId: 
       official_guidelines: guidelines.trim(), internal_overrides: rules,
       enabled, expected_version: saved.version,
     }),
-    onSuccess: profile => { adopt(profile); setSavedIncludeDefault(includeDefault); },
+    onSuccess: profile => { adopt(profile); setRevision(0); setSavedIncludeDefault(includeDefault); },
   });
   const reload = useMutation({ mutationFn: async () => {
     if (!vertical) return getWorkspaceGuidelines(clientId);
@@ -126,6 +137,22 @@ function PolicyForm({ clientId, initial, vertical, onDirtyChange }: { clientId: 
       <p className="text-sm text-muted-foreground">Saved version {saved.version}</p>
       <Badge variant={saved.enabled ? 'outline' : 'secondary'}>{saved.enabled ? 'Active for new reviews' : vertical ? 'Vertical inactive' : 'Default policy paused'}</Badge>
     </div>
+    {!isDemo() && saved.version > 1 && <details className="rounded-lg border p-3 text-sm">
+      <summary className="cursor-pointer font-medium">Version history</summary>
+      <div className="mt-3 grid gap-3">
+        <Select aria-label="Previous version" value={String(revision)} onValueChange={value => setRevision(Number(value))}
+          options={[{ value: '0', label: 'Preview an earlier version' }, ...Array.from({ length: saved.version - 1 }, (_, i) => ({ value: String(saved.version - 1 - i), label: 'Version ' + (saved.version - 1 - i) }))]} />
+        {revision > 0 && (history.error ? <p role="alert">{history.error.message}</p> : !history.data ? <p>Loading revision…</p> : <>
+          <p className="text-muted-foreground">{history.data.profile.updated_at ? new Date(history.data.profile.updated_at).toLocaleString() : ''} · {history.data.profile.enabled ? 'Active' : 'Paused'}{history.data.include ? ' · Includes default rules' : ''}</p>
+          <div className="max-h-56 overflow-y-auto rounded-lg bg-muted/40 p-3 whitespace-pre-wrap wrap-anywhere">{history.data.profile.official_guidelines}
+            {history.data.profile.internal_overrides.map(r => <p key={r.override_id} className="mt-2"><strong>{r.title}{r.enabled ? '' : ' (inactive)'}</strong> · {r.guidance}</p>)}</div>
+          <Button type="button" className="w-fit" variant="outline" disabled={busy || dirty || Boolean(imported)} onClick={() => {
+            const { profile, include } = history.data!;
+            changed(); setGuidelines(profile.official_guidelines); setRules(profile.internal_overrides); setEnabled(profile.enabled); setIncludeDefault(include);
+          }}>Restore as draft</Button><p className="text-xs text-muted-foreground">Save the restored draft to publish a new version. Existing reports keep their original version.</p>
+        </>)}
+      </div>
+    </details>}
     <fieldset disabled={busy} className="grid min-w-0 gap-6">
       {vertical ? <div className="grid gap-2 rounded-lg border bg-muted/20 p-4"><label className="flex items-start gap-3 text-sm"><input type="checkbox" className="mt-1" checked={includeDefault} onChange={event => { changed(); setIncludeDefault(event.target.checked); }} /><span>Also include the advertiser’s default guidelines and internal rules</span></label><p className="text-xs leading-5 text-muted-foreground">Leave this off for a separate policy. Include the default only when its requirements apply to {vertical.name}. Guidelines from other verticals are never included.</p></div> : <p className="text-sm leading-6 text-muted-foreground">The default policy is used only by verticals that explicitly include it. Put universally applicable requirements here; keep product-specific requirements in their vertical.</p>}
       <div className="grid gap-3">
@@ -195,7 +222,7 @@ export function WorkspaceSetupPage() {
           <div className="grid gap-2 border-t pt-4"><Label htmlFor="custom-vertical">Missing a vertical? Add your own</Label><div className="flex flex-wrap gap-2"><Input id="custom-vertical" className="min-w-0 flex-1" value={customName} maxLength={100} onChange={event => setCustomName(event.target.value)} placeholder="Vertical name" /><Button type="button" variant="outline" disabled={customName.trim().length < 2} onClick={() => { const name = customName.trim(); chooseVertical({ verticalId: `custom-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'vertical'}-${crypto.randomUUID().slice(0, 8)}`, name, enabled: false, includeDefault: false, officialGuidelines: '', internalOverrides: [], version: 0, updatedAt: 0, group: 'Custom' }); setCustomName(''); }}>Add custom vertical</Button></div></div>
         </>}
       </CardContent></Card>
-      <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle className="flex items-center gap-2"><ShieldCheck className="size-5" />{selectedVertical ? selectedVertical.name : 'Default guidelines'}</CardTitle>{selectedVertical ? <Button variant="ghost" onClick={() => chooseVertical(null)}>Edit default policy</Button> : null}</div><CardDescription>{selectedVertical ? `Only ${selectedVertical.name} submissions use this vertical’s guidelines.` : `Existing guidelines for ${portal?.display_name}. Changes apply to future reviews only.`}</CardDescription></CardHeader><CardContent><PolicyForm key={`${clientId}:${selectedVertical?.verticalId ?? 'default'}`} clientId={clientId} initial={selectedVertical ? verticalProfile(selectedVertical) : query.data} vertical={selectedVertical ?? undefined} onDirtyChange={setEditingDirty} /></CardContent></Card>
+      <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle className="flex items-center gap-2"><ShieldCheck className="size-5" />{selectedVertical ? selectedVertical.name : 'Default guidelines'}</CardTitle>{selectedVertical ? <Button variant="ghost" onClick={() => chooseVertical(null)}>Edit default policy</Button> : null}</div><CardDescription>{selectedVertical ? `Only ${selectedVertical.name} submissions use this vertical’s guidelines.` : `Existing guidelines for ${portal?.display_name}. Changes apply to new reviews and automatic checks at release.`}</CardDescription></CardHeader><CardContent><PolicyForm key={`${clientId}:${selectedVertical?.verticalId ?? 'default'}`} clientId={clientId} initial={selectedVertical ? verticalProfile(selectedVertical) : query.data} vertical={selectedVertical ?? undefined} onDirtyChange={setEditingDirty} /></CardContent></Card>
       <div className="flex flex-wrap gap-3"><Link to="/client/publishers" className={buttonVariants({ variant: 'outline' })}>Manage publishers</Link>{portal?.billing_required ? <Link to="/client/plan" className={buttonVariants({ variant: 'ghost' })}>Plan &amp; usage</Link> : null}</div>
     </>}
   </div></ClientPortalFrame>;

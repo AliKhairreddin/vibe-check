@@ -64,7 +64,7 @@ const DEFAULT_SCOPES: ApiScope[] = [
   'scans:write',
   'scans:read',
 ];
-const SCOPE_LABELS: Record<ApiScope, { label: string; description: string }> = {
+const SCOPE_LABELS: Record<Exclude<ApiScope, `advertiser:manage:${string}`>, { label: string; description: string }> = {
   'reviews:create': { label: 'Create reviews', description: 'Upload creatives and submit ad copy.' },
   'reviews:read': { label: 'Read results', description: 'Read owned and explicitly shared offer results.' },
   'history:read': { label: 'List history', description: 'Browse owned or authorized shared offer history.' },
@@ -170,6 +170,7 @@ export function ApiAccessPanel() {
   }, [isCreating, selectedPartner]);
 
   useEffect(() => {
+    setKeyScopes(DEFAULT_SCOPES);
     setKeyName(selectedPartner?.account_type === 'testing' ? 'Testing' : 'Production');
   }, [selectedPartner?.partner_id, selectedPartner?.account_type]);
 
@@ -759,7 +760,14 @@ export function ApiAccessPanel() {
                         </div>
                       </div>
                       <div className="grid gap-2 sm:grid-cols-2">
-                        {(partnersQuery.data?.available_scopes ?? []).map((scope) => (
+                        {(selectedPartner?.shared_review_offer_ids ?? []).map(id => {
+                          const grant = `advertiser:manage:${id}` as const;
+                          return <label key={grant} className="flex items-start gap-3 rounded-lg border bg-background p-3">
+                            <input type="checkbox" checked={keyScopes.includes(grant)} onChange={event => toggleScope(grant, event.currentTarget.checked)} />
+                            <span className="grid gap-1 text-sm"><strong>Manage {id} as advertiser</strong><span className="text-xs text-muted-foreground">Edit guidelines, control automatic approvals, subscribe to decisions and override them. Only issue to this advertiser.</span></span>
+                          </label>;
+                        })}
+                        {(partnersQuery.data?.available_scopes ?? []).filter((scope): scope is keyof typeof SCOPE_LABELS => scope in SCOPE_LABELS).map((scope) => (
                           <label key={scope} className="flex items-start gap-3 rounded-lg border bg-background p-3">
                             <Checkbox
                               className="mt-0.5 size-4"

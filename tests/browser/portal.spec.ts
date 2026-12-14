@@ -33,6 +33,7 @@ async function openWorkspace(page: Page, role: 'client' | 'publisher' = 'client'
     role, username: 'fixture-user', publisher_name: 'Fixture Publisher',
     portals: [{ client_id: 'fixture', display_name: 'Fixture Insurance' }],
   } }));
+  await page.route('**/api/client/fixture/activity', route => route.fulfill({ status: 202, json: {} }));
   await page.route('**/api/client/fixture/publishers', route => route.fulfill({ json: [] }));
   await page.route('**/api/client/fixture/verticals', route => route.fulfill({ json: [
     { verticalId: 'auto-insurance', name: 'Active vertical', enabled: true },
@@ -203,4 +204,20 @@ test('the publisher can open uploads and sees advertiser decisions as read-only'
   await expect(page.getByRole('button', { name: 'Publishers', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Uploads & progress' }).click();
   await expect(page.getByRole('heading', { name: 'Uploads & progress' })).toBeVisible();
+});
+
+test('advertisers can change approval mode using the saved version', async ({ page }) => {
+  let saved: unknown;
+  await page.route('**/api/client/fixture/guidelines', route => route.fulfill({ json: { enabled: true, version: 4 } }));
+  await page.route('**/api/client/fixture/approval-settings', route => {
+    if (route.request().method() === 'PUT') saved = route.request().postDataJSON();
+    return route.fulfill({ json: { mode: saved ? 'strict' : 'manual', version: saved ? 2 : 1, subscribed: false } });
+  });
+  await openWorkspace(page);
+  await page.getByRole('button', { name: 'Automatic approvals' }).click();
+  await expect(page.getByRole('radio', { name: /Manual/ })).toBeChecked();
+  await page.getByRole('radio', { name: /Strict/ }).check();
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByText('Approval settings saved')).toBeVisible();
+  expect(saved).toEqual({ expected_version: 1, mode: 'strict', subscribe: false });
 });

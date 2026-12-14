@@ -238,6 +238,7 @@ def new_share(payload: ShareInput, request: Request, client_id: str | None = Non
     share_id = uuid.uuid4().hex
     call('createShare', {**owner, 'items': items, 'shareId': share_id, 'tokenHash': token_hash(token),
                         'title': payload.title.strip() or 'Creative review', 'expiresAt': int(time.time() * 1000) + payload.expires_in_days * 86400000}, mutation=True)
+    request.state.activity_target = share_id
     return {'share_id': share_id, 'url': f'https://app.adchecked.com/share/{token}'}
 
 
@@ -295,6 +296,7 @@ def register(app):
         username = f'{client_id}.{slug}.{publisher_id[:6]}'
         token = secrets.token_urlsafe(32)
         call('invitePublisher', {'clientId': client_id, 'publisherId': publisher_id, 'name': name, 'username': username, 'inviteHash': token_hash(token)}, mutation=True)
+        request.state.activity_publisher = publisher_id
         return {'publisher_id': publisher_id, 'username': username, 'invite_url': f'https://app.adchecked.com/invite/{token}'}
 
     @app.post('/api/client/{client_id}/publishers/{publisher_id}/invite')
@@ -333,6 +335,7 @@ def register(app):
         from .main import public_client_session, set_session_cookie, encode_session_token, CLIENT_SESSION_COOKIE
         row = call('acceptInvite', {'inviteHash': token_hash(payload.token), 'passwordHash': hash_password(payload.password)}, mutation=True)
         session = publisher_session(row)
+        request.state.client_session = session
         response = JSONResponse(public_client_session(session))
         set_session_cookie(response, request, CLIENT_SESSION_COOKIE, encode_session_token('client', {**session, 'credential_fingerprint': publisher_fingerprint(session)}))
         response.headers['cache-control'] = 'no-store'

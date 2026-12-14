@@ -146,6 +146,7 @@ export const tickState = query({
       needsNotification = stalled.length > 0;
     }
 
+    const [approvalDue] = await ctx.db.query('approvalChecks').withIndex('by_due', q => q.gte('due', 1).lte('due', args.now)).take(1);
     const [pendingApiWebhook, expiredApiWebhookClaim, expiredApiEvidence] = await Promise.all([
       ctx.db
         .query("apiWebhookDeliveries")
@@ -201,7 +202,7 @@ export const tickState = query({
         || expiredApiEvidence.length
         || needsApiReconciliation
       ),
-      needs_maintenance: !maintenance?.complete || learningJobs.some(rows => rows.length > 0),
+      needs_maintenance: Boolean(approvalDue) || !maintenance?.complete || learningJobs.some(rows => rows.length > 0),
     };
   },
 });

@@ -107,6 +107,7 @@ const legacyKissterraReviewRoute = createRoute({
   },
 });
 
+import { ApprovalSettingsPage } from '@/components/automatic-approvals';
 const publishersRoute = createRoute({ getParentRoute: () => rootRoute, path: '/client/publishers', component: PublishersPage });
 const sharesRoute = createRoute({ getParentRoute: () => rootRoute, path: '/client/shares', component: ClientSharedLinksPage });
 const planRoute = createRoute({ getParentRoute: () => rootRoute, path: '/client/plan', component: ClientPlanPage });
@@ -116,6 +117,7 @@ const router = createRouter({
   routeTree: rootRoute.addChildren([
     createRoute({ getParentRoute: () => rootRoute, path: '/client/setup', beforeLoad: () => { throw redirect({ to: '/client/guidelines' }); } }),
     createRoute({ getParentRoute: () => rootRoute, path: '/client/guidelines', component: WorkspaceSetupPage }),
+    createRoute({ getParentRoute: () => rootRoute, path: '/client/approvals', component: ApprovalSettingsPage }),
     publishersRoute,
     sharesRoute,
     planRoute,

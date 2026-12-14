@@ -257,6 +257,8 @@ const jobIdField: RequestField = {
   placeholder: 'The job_id returned when the review was created',
 };
 
+const clientIdField: RequestField = { name: 'client_id', location: 'path', required: true, label: 'Advertiser ID', placeholder: 'kissterra' };
+const versionField: RequestField = { name: 'expected_version', location: 'json', kind: 'number', required: true, label: 'Current version' };
 const endpoints: Endpoint[] = [
   {
     id: 'job-offers', group: 'simple-jobs', method: 'GET', path: '/api/v1/offers',
@@ -450,6 +452,30 @@ const endpoints: Endpoint[] = [
       { name: 'Idempotency-Key', label: 'Idempotency key', location: 'header', required: true, placeholder: 'creative-123-invite-1' }],
   },
   {
+    id: 'approval-settings', group: 'reviews-results', method: 'GET', path: '/api/v1/advertisers/{client_id}/approval-settings',
+    title: 'Read approval settings', description: 'Check the current mode, subscription and version before saving changes.',
+    scope: 'advertiser:manage:{client_id}', fields: [clientIdField],
+  },
+  {
+    id: 'save-approval-settings', group: 'reviews-results', method: 'PUT', path: '/api/v1/advertisers/{client_id}/approval-settings',
+    title: 'Update approval settings', description: 'Choose strict, balanced or manual. Completed decisions stay unchanged.',
+    scope: 'advertiser:manage:{client_id}', bodyEncoding: 'json', fields: [clientIdField, versionField,
+      { name: 'mode', label: 'Approval mode', location: 'json', required: true, placeholder: 'strict, balanced or manual' }],
+  },
+  {
+    id: 'advertiser-policy', group: 'reviews-results', method: 'GET', path: '/api/v1/advertisers/{client_id}/guidelines',
+    title: 'Read advertiser guidelines', description: 'Review the active default policy, overrides and version.',
+    scope: 'advertiser:manage:{client_id}', fields: [clientIdField],
+  },
+  {
+    id: 'save-advertiser-policy', group: 'reviews-results', method: 'PUT', path: '/api/v1/advertisers/{client_id}/guidelines',
+    title: 'Update advertiser guidelines', description: 'Replace the default policy. Include every rule you want to keep.',
+    scope: 'advertiser:manage:{client_id}', bodyEncoding: 'json', fields: [clientIdField, versionField,
+      { name: 'enabled', label: 'Policy enabled', location: 'json', kind: 'boolean', required: true, defaultValue: 'true' },
+      { name: 'official_guidelines', label: 'Guidelines', location: 'json', required: true, kind: 'textarea' },
+      { name: 'internal_overrides', label: 'All internal rules (JSON array)', location: 'json', kind: 'textarea', jsonValue: true, required: true }],
+  },
+  {
     id: 'advertiser-decision', group: 'reviews-results', method: 'GET', path: '/api/v1/reviews/{job_id}/approval',
     title: 'Read advertiser decision', description: 'Read the decision, reviewer identity, notes, reason and automated colour for an owned or shared review.',
     scope: 'reviews:read', fields: [jobIdField,
@@ -457,8 +483,8 @@ const endpoints: Endpoint[] = [
   },
   {
     id: 'submit-advertiser-decision', group: 'reviews-results', method: 'PUT', path: '/api/v1/reviews/{job_id}/approval',
-    title: 'Submit Kissterra’s decision', description: 'Save a decision on a creative released to Kissterra. Both dashboards show the saved decision. Identical consecutive requests preserve the original decision time.',
-    scope: 'approvals:write:kissterra', bodyEncoding: 'json', fields: [jobIdField,
+    title: 'Override advertiser decision', description: 'Save a decision on a released creative. The legacy approvals:write:kissterra grant also works for Kissterra. Both dashboards show the saved decision. Identical consecutive requests preserve the original decision time.',
+    scope: 'advertiser:manage:{client_id}', bodyEncoding: 'json', fields: [jobIdField,
       { name: 'offer_id', label: 'Advertiser offer ID', location: 'json', required: true, defaultValue: 'kissterra' },
       { name: 'decision', label: 'Decision', location: 'json', required: true, placeholder: 'approved or disapproved' },
       { name: 'feedback_reason', label: 'Reason', location: 'json', description: 'Required when approving red or disapproving green. Use false_positive, confirmed_issue, missed_policy_issue, partner_preference, one_off_exception, or business_decision.' },

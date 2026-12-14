@@ -70,10 +70,15 @@ def register(app):
 
     @app.put('/api/client/{client_id}/verticals/{vertical_id}')
     def save_vertical(client_id: str, vertical_id: str, payload: VerticalInput, request: Request):
-        from .main import parse_review_vertical
         offer_id = own_offer(request, client_id)
-        parse_review_vertical(vertical_id)
-        return call('save', {'clientId': client_id, 'offerId': offer_id, 'verticalId': vertical_id, 'name': payload.name,
-            'enabled': payload.enabled, 'includeDefault': payload.include_default, 'officialGuidelines': payload.official_guidelines,
-            'internalOverrides': [{'overrideId': r.override_id, 'title': r.title, 'guidance': r.guidance, 'rationale': r.rationale, 'enabled': r.enabled} for r in payload.internal_overrides],
-            'expectedVersion': payload.expected_version}, mutation=True)
+        from .main import authenticate_client
+        return save_policy(client_id, offer_id, vertical_id, payload, {'actor': authenticate_client(request)['username'], 'api': False})
+
+
+def save_policy(client_id, offer_id, vertical_id, payload, actor):
+    from .main import parse_review_vertical
+    parse_review_vertical(vertical_id)
+    return call('save', {'clientId': client_id, 'offerId': offer_id, 'verticalId': vertical_id, 'name': payload.name,
+        'enabled': payload.enabled, 'includeDefault': payload.include_default, 'officialGuidelines': payload.official_guidelines,
+        'internalOverrides': [{'overrideId': r.override_id, 'title': r.title, 'guidance': r.guidance, 'rationale': r.rationale, 'enabled': r.enabled} for r in payload.internal_overrides],
+        'expectedVersion': payload.expected_version, **actor}, mutation=True)

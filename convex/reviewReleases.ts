@@ -1,3 +1,4 @@
+import { enqueueCheck, publicCheck, checkFor } from './approvalState.ts';
 import { ConvexError, v } from "convex/values";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import type { Doc } from "./_generated/dataModel";
@@ -97,7 +98,10 @@ async function releaseCreatives(ctx: MutationCtx, args: Scope & {
     const patch = { releasedOfferIds, releasedAt: review.releasedAt ?? now, updatedAt: now };
     await ctx.db.patch(review._id, patch);
     for (const stat of eligible[index]) {
-      if (additions.includes(stat.offerId)) await ctx.db.patch(stat._id, { withheld: undefined, updatedAt: now });
+      if (additions.includes(stat.offerId)) {
+        await ctx.db.patch(stat._id, { withheld: undefined, updatedAt: now });
+        await enqueueCheck(ctx, stat, args.publisherId ? 'publisher:' + args.publisherId : args.releasedBy, now);
+      }
     }
     await ctx.db.insert("reviewReleaseEvents", { jobId: review.jobId, offerIds: additions, releasedBy: args.publisherId ? `publisher:${args.publisherId}` : args.releasedBy, createdAt: now });
     notifications.push({ jobId: review.jobId, batchId: review.batchId, offerIds: additions });
@@ -150,7 +154,7 @@ async function partnerAccess(ctx: QueryCtx, args: PartnerApproval, scope: string
   const owned = link && link.status !== 'deleted' && link.partnerId === partner.partnerId
     && (!link.requestedOfferId || link.requestedOfferId === args.offerId)
     && (!partner.allowedOfferIds.length || partner.allowedOfferIds.includes(args.offerId));
-  return { ownerLink: owned ? link : null, shared: partner.sharedReviewOfferIds?.includes(args.offerId) === true };
+  return { manager: key.scopes.includes('advertiser:manage:' + args.offerId), ownerLink: owned ? link : null, shared: partner.sharedReviewOfferIds?.includes(args.offerId) === true };
 }
 
 export async function checkPartnerReview(ctx: QueryCtx, args: PartnerApproval, scope: string) {
@@ -174,6 +178,7 @@ export const releasePartnerReview = mutation({
 });
 
 const partnerDecisionResult = v.object({
+  verification: v.optional(v.any()),
   review_id: v.string(), offer_id: v.string(), external_id: v.union(v.string(), v.null()), released: v.boolean(),
   decision: v.union(v.literal('approved'), v.literal('disapproved'), v.literal('pending')), decided_at: v.union(v.number(), v.null()),
   reviewer: v.union(v.string(), v.null()), feedback_note: v.union(v.string(), v.null()), feedback_reason: v.union(v.string(), v.null()),
@@ -181,7 +186,7 @@ const partnerDecisionResult = v.object({
   file_name: v.string(), batch_id: v.union(v.string(), v.null()), created_at: v.number(), updated_at: v.number(),
 });
 
-async function readDecision(ctx: QueryCtx, args: PartnerApproval, ownerLink: Doc<'apiReviewLinks'> | null) {
+async function readDecision(ctx: QueryCtx, args: PartnerApproval, ownerLink: Doc<'apiReviewLinks'> | null, includeDetails: boolean) {
   const [stat, review] = await Promise.all([
     ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id', q => q.eq('jobId', args.jobId).eq('offerId', args.offerId)).unique(),
     ctx.db.query('reviews').withIndex('by_job_id', q => q.eq('jobId', args.jobId)).unique(),
@@ -189,7 +194,10 @@ async function readDecision(ctx: QueryCtx, args: PartnerApproval, ownerLink: Doc
   if (ownerLink && ownerLink.status !== 'complete') throw new ConvexError('A completed review is required');
   if (!stat || !review || stat.deletedAt !== undefined || review.deletedAt !== undefined ||
       (!ownerLink && stat.withheld)) throw new ConvexError('Review or offer not found');
-  return { ...await advertiserDecisionFields(ctx, stat), offer_id: args.offerId, review_id: args.jobId,
+  const check = await checkFor(ctx, args.jobId, args.offerId);
+  const verification = includeDetails ? publicCheck(check) : check
+    ? { state: check.state, mode: check.mode, decision: check.decision } : undefined;
+  return { ...await advertiserDecisionFields(ctx, stat), verification, offer_id: args.offerId, review_id: args.jobId,
     external_id: ownerLink?.externalId ?? null, file_name: ownerLink?.fileName ?? review.fileName,
     batch_id: review.batchId ?? review.apiBatchId ?? null, created_at: ownerLink?.createdAt ?? review.createdAt,
     updated_at: stat.updatedAt, overall_status: review.reportReady ? publicResultStatus(stat.resultStatus) : null };
@@ -199,9 +207,9 @@ export const partnerDecision = query({
   args: partnerApprovalArgs,
   returns: partnerDecisionResult,
   handler: async (ctx, args) => {
-    const { ownerLink, shared } = await partnerAccess(ctx, args, 'reviews:read');
+    const { ownerLink, shared, manager } = await partnerAccess(ctx, args, 'reviews:read');
     if (!ownerLink && !shared) throw new ConvexError('Review or offer not found');
-    return readDecision(ctx, args, ownerLink);
+    return readDecision(ctx, args, ownerLink, shared && manager);
   },
 });
 
@@ -209,10 +217,13 @@ export const submitAdvertiserDecision = mutation({
   args: { ...partnerApprovalArgs, ...decisionFields },
   returns: partnerDecisionResult,
   handler: async (ctx, args) => {
-    const { shared } = await partnerAccess(ctx, args, 'approvals:write:kissterra');
-    if (args.offerId !== 'kissterra' || !shared) throw new ConvexError('Partner permission denied');
-    await recordAdvertiserDecision(ctx, { ...args, clientId: args.offerId, reviewer: `Kissterra API (${args.keyId})` });
+    const key = await ctx.db.query('apiKeys').withIndex('by_key_id', q => q.eq('keyId', args.keyId)).unique();
+    const scope = 'advertiser:manage:' + args.offerId;
+    const legacy = args.offerId === 'kissterra' && !key?.scopes.includes(scope);
+    const { shared } = await partnerAccess(ctx, args, legacy ? 'approvals:write:kissterra' : scope);
+    if (!shared) throw new ConvexError('Partner permission denied');
+    await recordAdvertiserDecision(ctx, { ...args, clientId: args.offerId, reviewer: `${args.offerId === "kissterra" ? "Kissterra" : args.offerId} API (${args.keyId})` });
     // Use advertiser visibility even if this account originally submitted the creative.
-    return readDecision(ctx, args, null);
+    return readDecision(ctx, args, null, !legacy);
   },
 });

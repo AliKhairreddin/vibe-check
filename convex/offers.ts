@@ -1,3 +1,4 @@
+import { log } from './activity.ts';
 import { type MutationCtx, mutation, query } from "./_generated/server.js";
 import { getConvexSize, v } from "convex/values";
 import { enqueueLearning } from './learning.ts';
@@ -347,7 +348,7 @@ export const disable = mutation({
 // Called through the authenticated backend. The route resolves offerId from the
 // signed-in advertiser; this mutation cannot rename offers or change another default.
 export const saveGuidelines = mutation({
-  args: {
+  args: { actor: v.optional(v.string()), api: v.optional(v.boolean()),
     secret: v.string(), offerId: v.string(), expectedVersion: v.number(),
     officialGuidelines: v.string(), internalOverrides: v.array(internalOverrideValidator),
     enabled: v.boolean(),
@@ -382,6 +383,8 @@ export const saveGuidelines = mutation({
     await ensureRevision(ctx, existing);
     await ctx.db.patch(existing._id, storedProfile(profile));
     await ensureRevision(ctx, profile);
+    await log(ctx, { advertiser: args.offerId, actor: args.actor ?? args.offerId, source: args.api ? 'api' : 'dashboard',
+      action: 'Updated guidelines', target: 'Default v' + profile.version, status: 200 });
     await enqueueLearning(ctx, offerId, true);
     return publicProfile(profile);
   },

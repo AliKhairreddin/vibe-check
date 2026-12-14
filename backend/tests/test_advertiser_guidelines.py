@@ -9,6 +9,9 @@ from test_signup import provision, anyio_backend, client, DETAILS, main
 def policies(provision, monkeypatch):
     calls = []
     def invoke(kind, function, args):
+        if function == 'activity:record':
+            assert all('guidelines' not in event and 'text' not in event for event in args['events'])
+            return None
         calls.append((kind, function, args))
         profile = provision['profiles'].get(args['offerId'])
         if profile is None:

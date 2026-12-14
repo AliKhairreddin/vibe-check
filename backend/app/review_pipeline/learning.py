@@ -226,13 +226,21 @@ async def persist_evidence(job_id: str, profile: OfferProfile, evidence: dict, v
             'learned_clarifications', 'visual_frame_references', 'offer'}}
         complete = (not bool(evidence.get('additional_policy_present'))
                     and evidence.get('ocr_coverage', {}).get('status') not in {'partial', 'unavailable'})
-        if len(json.dumps(snapshot).encode()) > MAX_EVIDENCE_BYTES:
+        size = len(json.dumps(snapshot).encode())
+        overflow = {}
+        if size > MAX_EVIDENCE_BYTES:
+            if size <= 700_000:
+                # The independent reviewer can use the whole observation set, even
+                # when it exceeds the smaller feedback replay limit.
+                overflow = {'releaseEvidence': {key: snapshot[key] for key in (
+                    'media_type', 'submitted_ad_copy', 'audio_transcript', 'onscreen_text_ocr',
+                    'visual_observations', 'ocr_coverage', 'silent_video', 'ocr_truncated') if key in snapshot}}
             # Truncated evidence must never serve as proof for automatic publication.
             snapshot = {'media_type': evidence['media_type'], 'summary': evidence_text(snapshot)[:12_000]}
             complete = False
         await _call('mutation', 'learning:saveEvidence', dict(jobId=job_id, offerId=profile.offer_id,
             guidelineVersion=profile.version, learningVersion=version, fingerprint=fingerprint(snapshot),
-            evidence=snapshot, complete=complete))
+            evidence=snapshot, complete=complete, **overflow))
     except Exception:
         logger.exception('Could not preserve learning evidence for %s. Review completion is unaffected.', job_id)
 

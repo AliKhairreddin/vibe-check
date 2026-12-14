@@ -33,9 +33,10 @@
       <article>
         <header>
           <h1 class="mb-3 text-3xl font-semibold tracking-tight sm:text-4xl">Kissterra creative approvals</h1>
-          <p>Retrieve creatives released to Kissterra and send back your approval or rejection. Both the Kissterra portal and the AdChecked team’s dashboard show the decision and feedback you submit.</p>
+          <p>Kissterra starts in Strict mode. New releases are checked against your latest guidelines. You can review the evidence, update rules and override decisions in the portal or through the API.</p>
           <nav aria-label="On this page" class="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm underline underline-offset-4">
             <a href="#connect">Connect</a>
+            <a href="#automatic">Automatic approvals</a>
             <a href="#creatives">Get creatives</a>
             <a href="#submit-a-decision-as-kissterra">Submit a decision</a>
             <a href="#confirm">Confirm the result</a>
@@ -48,17 +49,32 @@
 curl --fail-with-body "$BASE/me" \
   -H "Authorization: Bearer $ADCHECKED_API_KEY"</code></pre>
         </section>
+        <section id="automatic">
+          <h2>Automatic approvals</h2>
+          <p>Use a key with shared Kissterra history and <code>advertiser:manage:kissterra</code>. Read the current mode and version before saving changes.</p>
+          <pre><code>ACCOUNT="$BASE/advertisers/kissterra"
+curl --fail-with-body "$ACCOUNT/approval-settings" \
+  -H "Authorization: Bearer $ADCHECKED_API_KEY"</code></pre>
+          <p>For example, if the returned version is 0, enable Strict with this request.</p>
+          <pre><code>curl --fail-with-body -X PUT "$ACCOUNT/approval-settings" \
+  -H "Authorization: Bearer $ADCHECKED_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"mode":"strict","expected_version":0}'</code></pre>
+          <p>Strict approves compliant creatives and rejects violations or policy concerns that remain unresolved after the final check. Balanced sends unresolved concerns to your team. Manual leaves each decision to you. Missing evidence or a technical failure keeps the decision pending in all modes.</p>
+          <p>Read <code>GET /advertisers/kissterra/guidelines</code> and save changes with PUT using <code>official_guidelines</code>, <code>internal_overrides</code>, <code>enabled</code> and <code>expected_version</code>. Read category rules at <code>GET /advertisers/kissterra/verticals</code>. See the <a class="underline" href="/api/v1/openapi.json">API schema</a> for all fields. After a version conflict, reload and reconcile your edits.</p>
+          <p>Read the approval endpoint below for the current decision and verification details. To receive signed <code>approval.updated</code> events, configure a webhook and include <code>subscribe</code> set to true when saving the approval settings.</p>
+        </section>
         <section id="creatives">
           <h2>Get creatives released to Kissterra</h2>
           <pre><code>curl --fail-with-body "$BASE/reviews?offer_id=kissterra&amp;limit=50" \
   -H "Authorization: Bearer $ADCHECKED_API_KEY"</code></pre>
-          <p>Use <code>review_id</code> to identify each creative, including repeat uploads with the same filename. A <code>decision</code> of <code>pending</code> means Kissterra has yet to decide. The separate <code>overall_status</code> field gives AdChecked’s automated green, yellow, or red result.</p>
+          <p>Use <code>review_id</code> to identify each creative, including repeat uploads with the same filename. A <code>decision</code> of <code>pending</code> means verification is still running or a decision is outstanding. The separate <code>overall_status</code> field gives AdChecked’s automated green, yellow, or red result.</p>
           <p>When <code>media_url</code> is present, append that path to <code>https://api.adchecked.com</code> and fetch it with the same Bearer header. A null value means the API has no downloadable media for that row.</p>
           <p>While <code>has_more</code> is true, pass <code>next_cursor</code> as <code>cursor</code> with the same filters. After storing all pages, keep the first page’s <code>sync_started_at</code> and pass it as <code>updated_after</code> on the next sync. Periodically fetch the full list to reconcile withdrawn creatives.</p>
         </section>
         <section id="submit-a-decision-as-kissterra">
           <h2>Submit a decision as Kissterra</h2>
-          <p>Set <code>REVIEW_ID</code> to the ID from the list. Send <code>approved</code> or <code>disapproved</code> for a completed creative released to Kissterra. The key needs <code>approvals:write:kissterra</code> and the account needs shared Kissterra history.</p>
+          <p>Set <code>REVIEW_ID</code> to the ID from the list. Send <code>approved</code> or <code>disapproved</code> for a completed creative released to Kissterra. The key needs <code>advertiser:manage:kissterra</code> or <code>approvals:write:kissterra</code> and the account needs shared Kissterra history.</p>
           <h3 class="font-semibold">Approve</h3>
           <pre><code>curl --fail-with-body -X PUT "$BASE/reviews/$REVIEW_ID/approval" \
   -H "Authorization: Bearer $ADCHECKED_API_KEY" \

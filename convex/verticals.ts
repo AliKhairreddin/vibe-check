@@ -1,3 +1,4 @@
+import { log } from './activity.ts';
 import { v, getConvexSize } from 'convex/values';
 import { query, mutation, internalMutation, type QueryCtx, type MutationCtx } from './_generated/server.js';
 import { ensureRevision, normalizeOverrides, publicProfile } from './offers.ts';
@@ -120,7 +121,7 @@ export const assignLegacy = internalMutation({
   },
 });
 export const save = mutation({
-  args: { ...secret, clientId: v.string(), offerId: v.string(), verticalId: v.string(), name: v.string(), enabled: v.boolean(), includeDefault: v.boolean(), officialGuidelines: v.string(), internalOverrides: overrides, expectedVersion: v.number() },
+  args: { actor: v.optional(v.string()), api: v.optional(v.boolean()), ...secret, clientId: v.string(), offerId: v.string(), verticalId: v.string(), name: v.string(), enabled: v.boolean(), includeDefault: v.boolean(), officialGuidelines: v.string(), internalOverrides: overrides, expectedVersion: v.number() },
   returns: v.any(), handler: async (ctx, args) => {
     authorize(args.secret);
     if (!validVerticalId(args.verticalId)) throw new Error('Invalid vertical ID.');
@@ -146,6 +147,8 @@ export const save = mutation({
     if (existing) await ctx.db.replace(existing._id, value);
     else await ctx.db.insert('advertiserVerticals', value);
     await ctx.db.insert('advertiserVerticalRevisions', value);
+    await log(ctx, { advertiser: args.offerId, actor: args.actor ?? args.offerId, source: args.api ? 'api' : 'dashboard',
+      action: 'Updated guidelines', target: args.verticalId + ' v' + value.version, status: 200 });
     return { ...value, group: catalog?.[2] ?? 'Custom' };
   },
 });

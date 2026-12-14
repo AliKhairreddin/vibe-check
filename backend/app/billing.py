@@ -145,6 +145,7 @@ def register(app):
         from .main import public_client_session, set_session_cookie, encode_session_token, CLIENT_SESSION_COOKIE
         row = call('advertiserAccounts', 'acceptInvite', {'inviteHash': workspaces.token_hash(payload.token), 'passwordHash': workspaces.hash_password(payload.password)}, 'mutation')
         session = advertiser_session(row)
+        request.state.client_session = session
         response = JSONResponse(public_client_session(session))
         set_session_cookie(response, request, CLIENT_SESSION_COOKIE, encode_session_token('client', {**session, 'credential_fingerprint': fingerprint(session)}))
         return response

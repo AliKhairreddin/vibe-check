@@ -9,7 +9,7 @@ process.env.CONVEX_HTTP_SECRET = 'vertical-test-secret';
 const invoke = (fn: any, ctx: any, args: any) => fn._handler(ctx, { secret: 'vertical-test-secret', ...args });
 async function fixture() {
   const f = demoFixture();
-  for (const table of ['advertiserVerticals', 'advertiserVerticalRevisions', 'offerProfiles', 'offerProfileRevisions']) f.tables[table] = [];
+  for (const table of ['activityEvents', 'advertiserVerticals', 'advertiserVerticalRevisions', 'offerProfiles', 'offerProfileRevisions']) f.tables[table] = [];
   Object.assign(f.ctx.db, { async replace(id: string, value: any) { const row = await f.ctx.db.get(id); assert.ok(row); const table = id.split(':')[0]; f.tables[table] = f.tables[table].map(item => item._id === id ? { ...value, _id: id } : item); } });
   await f.ctx.db.insert('offerProfiles', { offerId: 'own', displayName: 'Own', officialGuidelines: 'Shared disclosures', enabled: true, internalOverrides: [], version: 4, isDefault: false, createdAt: 1, updatedAt: 1 });
   return f;

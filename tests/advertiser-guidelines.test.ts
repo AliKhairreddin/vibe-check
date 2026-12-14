@@ -8,7 +8,7 @@ const secret = 'guidelines-test-secret';
 const invoke = (ctx: any, args: any) => (saveGuidelines as any)._handler(ctx, { secret, ...args });
 async function fixture() {
   const f = demoFixture();
-  for (const table of ['offerProfiles', 'offerProfileRevisions', 'learningStates', 'learningVersions']) f.tables[table] = [];
+  for (const table of ['activityEvents', 'offerProfiles', 'offerProfileRevisions', 'learningStates', 'learningVersions']) f.tables[table] = [];
   for (const offerId of ['own', 'other']) await f.ctx.db.insert('offerProfiles', {
     offerId, displayName: offerId, officialGuidelines: 'Original policy', internalOverrides: [], enabled: true,
     isDefault: offerId === 'other', version: 1, createdAt: 1, updatedAt: 1,

@@ -1328,8 +1328,10 @@ def clear_client_review_decision(
     client_id:str,
     offer_id:str,
     job_id:str,
+    reviewer:str|None=None,
 )->None:
     remote=_convex_call('mutation', 'clientReviews:clearDecision', {
+        **({'reviewer': reviewer} if reviewer else {}),
         'clientId':client_id,
         'offerId':offer_id,
         'jobId':job_id,

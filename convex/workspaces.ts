@@ -1,3 +1,4 @@
+import { log } from './activity.ts';
 import { selectedVertical } from './verticals.ts';
 import { v } from 'convex/values';
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server.js';
@@ -122,6 +123,8 @@ export const claimSubmission = mutation({
     const monthStart = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
     const count = await ctx.db.query('publisherSubmissions').withIndex('by_client_id_and_counts_toward_usage_and_created_at', q => q.eq('clientId', args.clientId).eq('countsTowardUsage', true).gte('createdAt', monthStart)).take(limits.monthlyReviewLimit);
     if (count.length >= limits.monthlyReviewLimit) throw new Error('Monthly review allowance reached. Contact your advertiser to upgrade.');
+    await log(ctx, { actor: row.username, source: 'dashboard', advertiser: args.clientId, publisher: args.publisherId,
+      action: 'Reserved submission', target: args.jobId, status: 202 });
     await ctx.db.insert('publisherSubmissions', { clientId: args.clientId, publisherId: args.publisherId, jobId: args.jobId, createdAt: Date.now(), countsTowardUsage: true });
     await projectSubmissionOwner(ctx, args.clientId, args.jobId, args.publisherId);
     return null;

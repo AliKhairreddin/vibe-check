@@ -1,3 +1,4 @@
+import * as approval from '../convex/approvalChecks.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getSelection, release, restrictSmartFinancialAutoBatch } from '../convex/reviewReleases.ts';
@@ -53,7 +54,10 @@ function fixture() {
     query(table: string) {
       const predicates: ((row: any) => boolean)[] = [];
       let descending = false;
-      const index = { eq(key: string, value: unknown) { predicates.push(row => row[key] === value); return index; } };
+      const index = {
+        gt(key: string, value: number) { predicates.push(row => row[key] > value); return index; },
+        lte(key: string, value: number) { predicates.push(row => row[key] <= value); return index; },
+        eq(key: string, value: unknown) { predicates.push(row => row[key] === value); return index; } };
       const rows = () => (tables[table] ?? []).filter(row => predicates.every(test => test(row))).sort((a, b) => (a._creationTime - b._creationTime) * (descending ? -1 : 1));
       const query = {
         withIndex(_name: string, configure?: (index: any) => void) { configure?.(index); return query; },
@@ -517,4 +521,79 @@ test('released review text stays scoped to its offer and withheld evidence is un
   assert.equal(detail.creativeText.transcript, 'Original spoken words');
   assert.equal(JSON.stringify(detail.creativeText).includes('Private notes'), false);
   assert.equal(await invoke(getDetail, ctx, { clientId: 'smart-financial', offerId: 'smart-financial', jobId: 'text-creative' }), null);
+});
+
+const approvalArgs = { jobId: 'creative', offerId: 'kissterra', token: 'worker' };
+const assessment = { model: 'fixture', result: 'green', rule: 'Savings', evidence: 'Terms', explanation: 'Checked', durationMs: 14 };
+async function releaseForVerification(mode = 'strict') {
+  const f = fixture();
+  const { ctx, add, releaseArgs } = f;
+  const offerId = 'kissterra';
+  await ctx.db.insert('offerProfiles', { offerId, enabled: true, officialGuidelines: 'Savings', version: 3, internalOverrides: [] });
+  await ctx.db.insert('learningEvidence', { offerId, jobId: 'creative', guidelineVersion: 3, evidence: { media_type: 'copy_only' } });
+  await add('creative', { hasCreative: false });
+  if (mode !== 'strict') await invoke(approval.save, ctx, { offerId, mode, actor: 'owner', api: false, expectedVersion: 0 });
+  const args = { ...releaseArgs, offerIds: [offerId] };
+  await invoke(release, ctx, args);
+  await invoke(release, ctx, args);
+  return f;
+}
+
+test('only new Kissterra releases default to strict and automatic decisions skip feedback learning', async () => {
+  const { ctx, tables } = await releaseForVerification();
+  assert.equal((await invoke(approval.get, ctx, { offerId: 'acp' })).mode, 'manual');
+  assert.equal(tables.approvalChecks.length, 1);
+  const job = await invoke(approval.claim, ctx, { token: 'worker' });
+  assert.equal(job.base.version, 3);
+  assert.equal(await invoke(approval.claim, ctx, { token: 'other' }), null);
+  await invoke(approval.finish, ctx, { ...approvalArgs, token: 'other', second: assessment });
+  assert.equal(tables.clientReviewDecisions, undefined);
+  await invoke(approval.finish, ctx, { ...approvalArgs, second: assessment });
+  assert.equal(tables.clientReviewDecisions[0].decision, 'approved');
+  assert.equal(tables.clientReviewDecisions[0].automated, true);
+  assert.equal(tables.learningStates, undefined);
+  assert.equal(tables.activityEvents.at(-1).source, 'automation');
+  const detail = await invoke(getDetail, ctx, { clientId: 'kissterra', ...approvalArgs });
+  assert.equal(detail.review.verification.second.result, 'green');
+  await invoke(decide, ctx, { clientId: 'kissterra', offerId: 'kissterra', jobId: 'creative', decision: 'disapproved', feedbackReason: 'business_decision' });
+  assert.equal(tables.approvalChecks[0].state, 'overridden');
+  assert.equal(tables.clientReviewDecisionHistory[0].reviewer, 'AdChecked · strict');
+});
+
+test('strict rejects unresolved concerns, balanced asks and manual skips the queue', async () => {
+  for (const mode of ['manual', 'balanced', 'strict']) {
+    const { ctx, tables } = await releaseForVerification(mode);
+    const job = await invoke(approval.claim, ctx, { token: 'worker' });
+    if (mode === 'manual') { assert.equal(job, null); continue; }
+    await invoke(approval.finish, ctx, { ...approvalArgs, second: { ...assessment, result: 'red' }, tie: { ...assessment, result: 'yellow' } });
+    assert.equal(tables.clientReviewDecisions?.[0]?.decision, mode === 'strict' ? 'disapproved' : undefined);
+    assert.equal(tables.approvalChecks[0].state, mode === 'strict' ? 'complete' : 'attention');
+  }
+});
+
+test('a policy edit invalidates an in-flight result and manual decisions always win', async () => {
+  const { ctx, tables } = await releaseForVerification();
+  await invoke(approval.claim, ctx, { token: 'worker' });
+  tables.offerProfiles[0].version++;
+  await invoke(approval.finish, ctx, { ...approvalArgs, second: assessment });
+  assert.equal(tables.approvalChecks[0].state, 'queued');
+  assert.equal(tables.clientReviewDecisions, undefined);
+  assert.equal((await invoke(approval.claim, ctx, { token: 'worker2' })).base.version, 4);
+  await invoke(decide, ctx, { clientId: 'kissterra', jobId: 'creative', offerId: 'kissterra', decision: 'approved', reviewer: 'human' });
+  await invoke(approval.finish, ctx, { ...approvalArgs, token: 'worker2', second: assessment, tie: { ...assessment, result: 'red' } });
+  assert.equal(tables.clientReviewDecisions[0].reviewer, 'human');
+  assert.equal(tables.approvalChecks[0].state, 'overridden');
+});
+
+test('missing evidence and throttled model responses leave the decision pending', async () => {
+  const { ctx, tables } = await releaseForVerification();
+  await invoke(approval.claim, ctx, { token: 'worker' });
+  const now = Date.now();
+  await invoke(approval.finish, ctx, { ...approvalArgs, error: 'Busy', retryAfter: 90000 });
+  assert.ok(tables.approvalChecks[0].due >= now + 90000);
+  tables.approvalChecks[0].due = now;
+  tables.learningEvidence.length = 0;
+  await invoke(approval.claim, ctx, { token: 'worker2' });
+  assert.equal(tables.approvalChecks[0].state, 'failed');
+  assert.equal(tables.clientReviewDecisions, undefined);
 });

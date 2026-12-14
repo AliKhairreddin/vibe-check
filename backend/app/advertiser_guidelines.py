@@ -126,12 +126,17 @@ def register(app):
     @app.put('/api/client/{client_id}/guidelines', response_model=OfferProfile)
     def save_guidelines(client_id: str, payload: GuidelinesInput, request: Request):
         offer_id = own_offer(request, client_id)
-        return policy_call('mutation', 'saveGuidelines', {
-            'offerId': offer_id,
-            'officialGuidelines': payload.official_guidelines,
-            'internalOverrides': [{
-                'overrideId': rule.override_id, 'title': rule.title,
-                'guidance': rule.guidance, 'rationale': rule.rationale, 'enabled': rule.enabled,
-            } for rule in payload.internal_overrides],
-            'enabled': payload.enabled, 'expectedVersion': payload.expected_version,
-        })
+        from .main import authenticate_client
+        return save_policy(offer_id, payload, {'actor': authenticate_client(request)['username'], 'api': False})
+
+
+def save_policy(offer_id, payload, actor):
+    return policy_call('mutation', 'saveGuidelines', {
+        'offerId': offer_id,
+        'officialGuidelines': payload.official_guidelines,
+        'internalOverrides': [{
+            'overrideId': rule.override_id, 'title': rule.title,
+            'guidance': rule.guidance, 'rationale': rule.rationale, 'enabled': rule.enabled,
+        } for rule in payload.internal_overrides],
+        'enabled': payload.enabled, 'expectedVersion': payload.expected_version, **actor,
+    })

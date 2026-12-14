@@ -36,6 +36,7 @@ import {
   AlertCircle,
   BookOpen,
   BrainCircuit,
+  Activity,
   ArrowLeft,
   CalendarClock,
   CarFront,
@@ -135,6 +136,7 @@ import {
 import { ApiAccessPanel } from '@/components/api-access-panel';
 import { ApiDocsPage } from '@/components/api-docs-page';
 import { ApiReferencePage } from '@/components/api-reference-page';
+import { ActivityLog } from '@/components/activity-log';
 import { LearningPage } from '@/components/learning-page';
 import { OfferSettingsPanel } from '@/components/offer-settings-panel';
 import { AutomationsPage } from '@/components/automations-page';
@@ -421,6 +423,7 @@ function AppSidebar({
             <SidebarGroupLabel className="uppercase tracking-[0.12em]">Operations</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
+                {canManageSettings && !isDemo() ? <ShellLink to="/activity" label="Activity log" icon={<Activity />} /> : null}
                 <ShellLink to="/learning" label="Learning" icon={<BrainCircuit />} />
                 <ShellLink to="/live-scans" label="Live scans" icon={<Radio />} />
                 {canManageSettings ? <ShellLink to="/automations" label="Automations" icon={<CalendarClock />} /> : null}
@@ -491,7 +494,7 @@ function ShellLink({
 }: {
   icon: React.ReactNode;
   label: string;
-  to: '/' | '/reviews/new' | '/history' | '/live-scans' | '/automations' | '/developers/api' | '/settings' | '/learning' | '/shares' | '/publisher';
+  to: '/' | '/reviews/new' | '/history' | '/live-scans' | '/automations' | '/developers/api' | '/settings' | '/learning' | '/activity' | '/shares' | '/publisher';
 }) {
   const { setOpenMobile } = useSidebar();
 
@@ -4016,6 +4019,7 @@ const batchRoute = createRoute({
   validateSearch: validateReviewSearch,
   component: BatchPage,
 });
+const activityRoute = createRoute({ getParentRoute: () => rootRoute, path: '/activity', component: ActivityLog });
 const learningRoute = createRoute({ getParentRoute: () => rootRoute, path: '/learning', component: LearningPage });
 
 const settingsRoute = createRoute({
@@ -4079,6 +4083,7 @@ const router = createRouter({
     progressRoute,
     reportRoute,
     settingsRoute,
+    activityRoute,
     learningRoute,
     publisherOperationsRoute,
     sharesRoute,

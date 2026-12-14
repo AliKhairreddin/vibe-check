@@ -1,3 +1,4 @@
+import { mode, assessment, state, activity } from './approvalTypes.ts';
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { candidateValidator, feedbackFields, lessonValidator, learningMetricsValidator } from './learningTypes.ts';
@@ -6,6 +7,21 @@ import { deliveryFields, releaseSection } from './telegramMessageTypes.ts';
 import { statusSyncFields } from './lemonmaxxTypes.ts';
 
 export default defineSchema({
+  activityEvents: defineTable(activity)
+    .index('by_advertiser', ['advertiser']).index('by_publisher', ['publisher'])
+    .index('by_advertiser_publisher', ['advertiser', 'publisher']),
+  approvalSettings: defineTable({
+    offerId: v.string(), mode, version: v.number(), webhookPartner: v.optional(v.string()), webhookKey: v.optional(v.string()),
+  }).index('by_offer', ['offerId']),
+  approvalEvidence: defineTable({ jobId: v.string(), evidence: v.any() }).index('by_job', ['jobId']),
+  approvalChecks: defineTable({
+    jobId: v.string(), offerId: v.string(), state, mode, attempts: v.number(),
+    due: v.optional(v.number()), token: v.optional(v.string()), settingsVersion: v.number(),
+    baseVersion: v.optional(v.number()), verticalVersion: v.optional(v.number()),
+    message: v.optional(v.string()), second: v.optional(assessment), tie: v.optional(assessment),
+    decision: v.optional(v.union(v.literal('approved'), v.literal('disapproved'))),
+    updatedAt: v.number(),
+  }).index('by_job_offer', ['jobId', 'offerId']).index('by_due', ['due']),
   advertiserAccounts: defineTable({
     clientId: v.string(), name: v.string(), category: v.string(), username: v.string(),
     status: v.union(v.literal('invited'), v.literal('active'), v.literal('suspended')),
@@ -164,6 +180,7 @@ export default defineSchema({
     .index("by_job_id", ["jobId"])
     .index("by_started_at", ["startedAt"]),
   clientReviewDecisions: defineTable({
+    automated: v.optional(v.boolean()),
     reviewer: v.optional(v.string()),
     ...feedbackFields,
     learningFindings: v.optional(v.any()),

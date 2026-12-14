@@ -281,7 +281,7 @@ class ApiKeyInput(BaseModel):
         normalized = sorted(set(value.strip() for value in values if value.strip()))
         if not normalized:
             raise ValueError('Choose at least one API permission.')
-        invalid = [scope for scope in normalized if scope not in API_SCOPES]
+        invalid = [scope for scope in normalized if scope not in API_SCOPES and not re.fullmatch(r'advertiser:manage:[a-z0-9][a-z0-9_-]{0,79}', scope)]
         if invalid:
             raise ValueError(f'Invalid API permission: {invalid[0]}')
         return normalized

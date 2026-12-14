@@ -31,7 +31,7 @@ class ApprovalEmail(SelectedOffer):
 
 class AdvertiserDecisionInput(ClientReviewDecisionInput):
     model_config = ConfigDict(extra='forbid')
-    offer_id: Literal['kissterra']
+    offer_id: str = Field(pattern=r'^[a-z0-9][a-z0-9_-]{0,79}$')
     decision: Literal['approved', 'disapproved']
 
 
@@ -47,6 +47,7 @@ class EmailDelivery(BaseModel):
 
 
 class Decision(BaseModel):
+    verification: dict | None = None
     review_id: str
     external_id: str | None
     offer_id: str
@@ -67,10 +68,19 @@ def register(app):
     from .main import JOB_ID_PATTERN, require_api_principal
 
     async def access(request, job_id, offer_id, scope):
-        principal = await require_api_principal(request, scope)
+        request.state.offer_id = offer_id
+        if scope == 'advertiser:manage:kissterra':
+            try:
+                principal = await require_api_principal(request, scope)
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
+                principal = await require_api_principal(request, 'approvals:write:kissterra')
+        else:
+            principal = await require_api_principal(request, scope)
         if not JOB_ID_PATTERN.fullmatch(job_id) or (
             principal.allowed_offer_ids and offer_id not in principal.allowed_offer_ids
-            and not (scope in {'reviews:read', 'approvals:write:kissterra'} and offer_id in principal.shared_review_offer_ids)
+            and not ((scope == 'reviews:read' or scope.startswith('advertiser:manage:')) and offer_id in principal.shared_review_offer_ids)
         ):
             raise HTTPException(404, 'Review or offer not found')
         return {'partnerId': principal.partner_id, 'keyId': principal.api_key_id, 'jobId': job_id, 'offerId': offer_id}
@@ -108,10 +118,10 @@ def register(app):
 
     @app.put('/api/v1/reviews/{job_id}/approval', response_model=Decision)
     async def submit_approval(job_id: str, payload: AdvertiserDecisionInput, request: Request):
-        """Record Kissterra’s decision on a released creative. Requires approvals:write:kissterra and
-        shared Kissterra history. The decision appears in both dashboards. To override red or green,
+        """Record a decision with advertiser:manage:<offer> and shared history.
+        Existing approvals:write:kissterra grants remain valid. The decision appears in both dashboards. To override red or green,
         include feedback_reason. Policy feedback also requires a note of at least three characters."""
-        args = await access(request, job_id, payload.offer_id, 'approvals:write:kissterra')
+        args = await access(request, job_id, payload.offer_id, 'advertiser:manage:' + payload.offer_id)
         args['decision'] = payload.decision
         for field, value in [
             ('feedbackReason', payload.feedback_reason), ('feedbackNote', payload.feedback_note),

@@ -1,0 +1,63 @@
+import type { Doc } from './_generated/dataModel';
+import type { MutationCtx, QueryCtx } from './_generated/server.js';
+import { log } from './activity.ts';
+
+export async function settings(ctx: QueryCtx, offerId: string) {
+  return await ctx.db.query('approvalSettings').withIndex('by_offer', q => q.eq('offerId', offerId)).unique()
+    ?? { offerId, version: 0, mode: offerId === 'kissterra' ? 'strict' as const : 'manual' as const, webhookPartner: undefined, webhookKey: undefined };
+}
+
+export function checkFor(ctx: QueryCtx, jobId: string, offerId: string) {
+  return ctx.db.query('approvalChecks').withIndex('by_job_offer', q => q.eq('jobId', jobId).eq('offerId', offerId)).unique();
+}
+
+export function publicCheck(row: Doc<'approvalChecks'> | null, compact = false) {
+  if (!row) return undefined;
+  const { state, mode, message, baseVersion, verticalVersion, second, tie, decision, updatedAt } = row;
+  if (compact) return { state, mode, decision, message: message?.slice(0, 280) };
+  return { state, mode, message, baseVersion, verticalVersion, second, tie, decision, updatedAt };
+}
+
+export async function enqueueCheck(ctx: MutationCtx, stat: Doc<'reviewOfferStats'>, actor: string, now: number) {
+  const { jobId, offerId } = stat;
+  const config = await settings(ctx, offerId);
+  await log(ctx, { advertiser: offerId, publisher: stat.publisherId ?? undefined, actor, target: jobId,
+    source: actor.startsWith('partner:') ? 'api' : 'dashboard', action: 'Released creative', status: 200 });
+  if (config.mode === 'manual' || await checkFor(ctx, jobId, offerId)) return;
+  await ctx.db.insert('approvalChecks', { jobId, offerId, state: 'queued', mode: config.mode, settingsVersion: config.version,
+    attempts: 0, due: now, updatedAt: now });
+}
+
+export async function manualOverride(ctx: MutationCtx, jobId: string, offerId: string) {
+  const row = await checkFor(ctx, jobId, offerId);
+  if (row) await ctx.db.patch(row._id, { state: 'overridden', token: undefined, due: undefined, updatedAt: Date.now() });
+}
+
+export async function authorizedWebhook(ctx: QueryCtx, offerId: string, partnerId: string, keyId: string) {
+  const partner = await ctx.db.query('apiPartners').withIndex('by_partner_id', q => q.eq('partnerId', partnerId)).unique();
+  const key = await ctx.db.query('apiKeys').withIndex('by_key_id', q => q.eq('keyId', keyId)).unique();
+  return partner?.status === 'active' && partner.sharedReviewOfferIds?.includes(offerId)
+    && key?.partnerId === partnerId && key.status === 'active' && key.scopes.includes('advertiser:manage:' + offerId)
+    && (!key.expiresAt || key.expiresAt > Date.now()) && partner.webhookSigningSecret && partner.webhookUrl;
+}
+
+export async function notifyDecision(ctx: MutationCtx, jobId: string, offerId: string, decision: string, automated: boolean) {
+  const config = await settings(ctx, offerId);
+  const link = await ctx.db.query('apiReviewLinks').withIndex('by_job_id', q => q.eq('jobId', jobId)).unique();
+  const destinations = new Set<string>();
+  if (link?.status === 'complete' && (!link.requestedOfferId || link.requestedOfferId === offerId)) {
+    const partner = await ctx.db.query('apiPartners').withIndex('by_partner_id', q => q.eq('partnerId', link.partnerId)).unique();
+    if (partner?.status === 'active' && partner.webhookSigningSecret && partner.webhookUrl
+      && (!partner.allowedOfferIds.length || partner.allowedOfferIds.includes(offerId))) destinations.add(link.partnerId);
+  }
+  if (config.webhookPartner && config.webhookKey && await authorizedWebhook(ctx, offerId, config.webhookPartner, config.webhookKey)) destinations.add(config.webhookPartner);
+  for (const partnerId of destinations) {
+    const now = Date.now();
+    const deliveryId = 'evt_' + crypto.randomUUID().replace(/-/g, '');
+    const eventType = 'approval.updated';
+    const payload = { type: eventType, event_id: deliveryId, created_at: new Date(now).toISOString(),
+      data: { review_id: jobId, offer_id: offerId, decision, automated } };
+    await ctx.db.insert('apiWebhookDeliveries', { partnerId, deliveryId, eventType, jobId, payload,
+      attempts: 0, status: 'pending', nextAttemptAt: now, createdAt: now, updatedAt: now });
+  }
+}

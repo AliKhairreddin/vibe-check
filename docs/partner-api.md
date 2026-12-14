@@ -35,6 +35,7 @@ Keys are hashed before storage and can be independently scoped, expired, and rev
 | `scans:write` | Upload live ad media, calculate fingerprints, and create reviews when content changes |
 | `scans:read` | Read the account's current ad fingerprints and observation history |
 | `reviews:release` | Release a completed, owned creative to an entitled advertiser |
+| `advertiser:manage:{client_id}` | Manage one advertiser’s guidelines, modes, retries and overrides. Requires shared history for that advertiser and an explicit grant on the key |
 | `approvals:write:kissterra` | Decide as Kissterra on creatives released to that advertiser. Requires shared Kissterra history and an explicit grant on the key |
 | `approval-emails:send` | Send the advertiser an approval invitation for a released creative |
 | `reviews:delete` | Permanently delete owned terminal reviews |
@@ -93,11 +94,32 @@ API partner or external publisher, with pagination scoped to that submitter.
 Which offer is evaluated and who later reads a shared report do not change its
 source. Partner and publisher access permissions remain independent of this admin view.
 
+## Automatic advertiser approvals
+
+Advertisers can use **Automatic approvals** and **Guidelines** in their portal. To delegate these controls to a server, grant the account shared history and issue a key with the specific management scope, such as `advertiser:manage:kissterra`. Add `reviews:read` for decision lookups and `history:read` for lists. Existing keys keep their original permissions.
+
+Every path below is relative to `/api/v1/advertisers/{client_id}`. Read the current version before writing. A stale `expected_version` returns 409. Fetch the new version and reconcile the changes before retrying.
+
+| Request | Behavior |
+| --- | --- |
+| `GET /approval-settings` | Returns `mode`, `version` and `subscribed`. |
+| `PUT /approval-settings` | Send `{"mode":"strict","expected_version":0}` if the current version is 0. Optionally include `subscribe` to enable or disable signed updates for this advertiser. Enabling requires a configured webhook and signing secret. |
+| `GET /guidelines` | Read the current default policy. |
+| `PUT /guidelines` | Replace the policy using `official_guidelines`, `internal_overrides`, `enabled` and `expected_version`. Each rule has `override_id`, `title`, `guidance`, `rationale` and `enabled`. Preserve any rules you want to keep. |
+| `GET /verticals` | List categories, their versions and rules. The response uses camelCase field names. |
+| `PUT /verticals/{vertical_id}` | Send the same fields as the default policy plus `name` and `include_default`. Use version 0 for an unsaved category. |
+| `GET /guidelines/versions/{version}` | Preview an earlier revision. Add `?vertical=auto-insurance` for a category. To restore, save the desired fields with the current version. This creates a new revision. |
+| `POST /reviews/{review_id}/retry` | Queue a failed verification again. Returns 202 when queued or 409 if ineligible. |
+
+Kissterra starts in `strict` mode. Other advertisers start in `manual`. Strict and `balanced` start an independent check when a creative is released. It uses saved copy, sampled frames, text recognition and transcripts against current applicable guidelines. Disagreement, a yellow result or changed rules prompt a final review. Green approves, red rejects and unresolved policy concerns are rejected in Strict or left pending for a person in Balanced. Manual skips automatic decisions. A technical failure or incomplete evidence keeps the decision pending even in Strict. Temporary failures retry automatically. A manual override takes precedence. Completed decisions are unaffected by later settings changes.
+
+Read `GET /api/v1/reviews/{review_id}/approval?offer_id={client_id}` for the current decision. The initial colour remains in `overall_status`. The optional `verification` includes the mode and state (`queued`, `checking`, `retrying`, `failed`, `attention`, `complete`, `overridden` or `cancelled`). Authorized management keys also receive the policy versions, independent assessment (`second`) and final assessment when required (`tie`). When an override exists, use the top-level decision.
+
 ## Shared advertiser decisions
 
 Use a key with shared Kissterra history and `history:read` with `GET /reviews?offer_id=kissterra` for all reviews released to Kissterra, including portal and Buddy submissions. The unfiltered `GET /reviews` continues to list the key’s own submissions. For one row use `GET /reviews/{review_id}/approval?offer_id=kissterra`. Shared access is read-only and follows the advertiser’s release visibility.
 
-Both responses include `file_name`, `review_id`, `offer_id`, `batch_id` (nullable), `created_at` (submission time), `overall_status` (the automated colour), `decision` (pending, approved or disapproved), `decided_at`, `reviewer`, `feedback_note`, and `feedback_reason`. Timestamps are Unix milliseconds. The reviewer identifies the portal login or the Kissterra API key that last changed the decision. Earlier decisions have no recorded reviewer. Missing attribution, feedback and decision times are null. Match the filename to a board card and save the review and offer IDs to distinguish repeat uploads.
+Both responses include `file_name`, `review_id`, `offer_id`, `batch_id` (nullable), `created_at` (submission time), `overall_status` (the automated colour), `decision` (pending, approved or disapproved), `decided_at`, `reviewer`, `feedback_note`, and `feedback_reason`. Timestamps are Unix milliseconds. The reviewer identifies the automatic reviewer, portal login or API key that last changed the decision. Earlier decisions have no recorded reviewer. Missing attribution, feedback and decision times are null. Match the filename to a board card and save the review and offer IDs to distinguish repeat uploads.
 
 For incremental sync, fetch the full list once and save the **first page’s** `sync_started_at` after every page has been stored successfully. On the next sync pass it as `updated_after` on the same offer (and vertical, if used). The inclusive millisecond filter returns currently visible reviews changed since that time, including changed decisions and resets. Follow `next_cursor` with the same filters until `has_more` is false, then advance to that run’s first-page timestamp. Upsert by review and offer ID. Periodically reconcile against a complete list to remove retracted or deleted reviews, which drop out of the visible set. Start with a full list to capture decisions that predate change tracking.
 
@@ -114,7 +136,7 @@ curl --fail-with-body -X PUT "https://api.adchecked.com/api/v1/reviews/${REVIEW_
   --data '{"offer_id":"kissterra","decision":"disapproved","feedback_reason":"partner_preference","feedback_note":"Please remove the price claim."}'
 ```
 
-Use `approved` or `disapproved`. The account needs shared Kissterra history and the key needs `approvals:write:kissterra`. A completed review must be visible to Kissterra. This permission is opt-in and only applies to that advertiser. A reader such as an internal reporting tool can continue to use the shared-history and approval GET endpoints.
+Use `approved` or `disapproved`. The account needs shared history and a key with `advertiser:manage:{client_id}`. The existing `approvals:write:kissterra` permission also supports Kissterra decisions. A completed review must be visible to the advertiser. This permission is opt-in and only applies to that advertiser. A reader such as an internal reporting tool can continue to use the shared-history and approval GET endpoints.
 
 The dashboard feedback rules apply to API decisions. Include `feedback_reason` when approving a red result or disapproving a green result. For `false_positive`, `confirmed_issue`, `missed_policy_issue`, or `partner_preference`, also send a trimmed `feedback_note` of at least three characters. For `one_off_exception` or `business_decision`, the note is optional. Notes accept up to 1,000 characters. Optionally send `feedback_scope` (`this_creative` or `similar_creatives`) and a zero-based `finding_index` for an existing finding (0–24).
 
@@ -409,7 +431,7 @@ Every access check is enforced server-side. A key receives `404` for another acc
 1. Use `GET /offers` for your client selector. Submit to `POST /jobs` with an `offer_name`, your own `asset_id`, and a downloadable media URL, or send `offer_name` with a file or copy to `POST /reviews`. Keep each creative’s `review_id` alongside your asset ID.
 2. Wait for processing to complete. The completion webhook reports processing status. A green automated result alone does not record an advertiser decision.
 3. Call `POST /reviews/{review_id}/release` with `{"offer_id":"kissterra"}` using the `reviews:release` scope. This releases one completed creative to that advertiser. Repeating the call is safe. A first release returns `released: 1` and a repeat returns `released: 0`.
-4. Call `POST /reviews/{review_id}/approval-email` with `{"offer_id":"kissterra","to":["reviewer@example.com"]}`, the `approval-emails:send` scope, and an `Idempotency-Key` unique to the invitation. AdChecked sends a link to the advertiser’s authenticated decision page. Reuse the same key and recipients after a timeout. A replay returns the saved delivery status. If delivery is `sending` or `uncertain`, check the original delivery before issuing another invitation. `sent` means the email provider accepted it.
+4. For an optional manual invitation, call `POST /reviews/{review_id}/approval-email` with `{"offer_id":"kissterra","to":["reviewer@example.com"]}`, the `approval-emails:send` scope, and an `Idempotency-Key` unique to the invitation. AdChecked sends a link to the advertiser’s authenticated decision page. Reuse the same key and recipients after a timeout. A replay returns the saved delivery status. If delivery is `sending` or `uncertain`, check the original delivery before issuing another invitation. `sent` means the email provider accepted it.
 5. Poll `GET /reviews/{review_id}/approval?offer_id=kissterra` with `reviews:read` while awaiting a decision (for example, once a minute). The response includes `external_id`, `released`, `decision` and `decided_at` (Unix milliseconds or null). A client may approve, disapprove or reset to pending. Forward to your downstream tool when `released` is true and `decision` is `approved`. Deduplicate the handoff using the review and offer IDs.
 
 Release and email apply to your partner account’s own submissions and entitled offers. The approval read also supports reviews released to an explicitly shared offer. Shared-history access alone does not grant approval workflow permissions. The release and email scopes must be explicitly granted to a key. Send the Bearer token from your server.
@@ -434,7 +456,9 @@ Shared history is read-only. `DELETE /reviews/{review_id}` requires `reviews:del
 
 Reports remain in the normal durable review store. The expanded API evidence bundle follows the account's configured 1–365 day retention window and returns HTTP `410` after expiry. Uploaded media and working extraction files remain temporary and are removed after processing.
 
-## Signed completion webhooks
+## Signed webhooks
+
+Decision changes emit `approval.updated` to the submitting partner’s configured webhook and to the advertiser’s subscribed webhook. The payload’s `data` contains `review_id`, `offer_id`, `decision` and `automated`. Deduplicate using `event_id`. Before acting, read the latest decision to account for resets or out-of-order delivery. A completion event alone cannot authorize a release.
 
 An administrator may save a public HTTPS webhook URL and create a signing secret. AdChecked sends `review.completed` or `review.failed` events. Redirects are not followed, private/local destinations are rejected, and failed deliveries are retried with backoff up to five attempts.
 

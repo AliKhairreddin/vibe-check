@@ -117,7 +117,7 @@ def test_kissterra_api_decisions_appear_in_both_dashboards():
             })
             assert (await put(reader)).status_code == 403
             assert (await put(unentitled)).status_code == 403
-            assert (await put(writer, offer_id='acp')).status_code == 422
+            assert (await put(writer, offer_id='acp')).status_code == 403  # valid offer, missing explicit management grant
             assert (await put(writer, reviewer='someone else')).status_code == 422
             approved = await put(writer)
             assert approved.status_code == 200, approved.text
@@ -145,3 +145,54 @@ def test_kissterra_api_decisions_appear_in_both_dashboards():
             api.revoke_api_key(advertiser['partner_id'], writer['key_id'])
             assert (await put(writer)).status_code == 401
     asyncio.run(verify())
+
+
+def test_release_verification_with_real_storage_and_scoped_api(monkeypatch):
+    from app.review_pipeline import verification
+    offer = 'sample-' + uuid4().hex
+    job = uuid4().hex
+    storage._convex_call('mutation', 'offers:upsert', {'offerId': offer, 'displayName': 'Test advertiser',
+        'enabled': True, 'isDefault': False, 'internalOverrides': [], 'officialGuidelines': 'No guarantees.'})
+    account = api.create_api_partner(api.ApiPartnerInput(name='Automatic review test', shared_review_offer_ids=[offer]))
+    writer = api.issue_api_key(account['partner_id'], api.ApiKeyInput(name='Writer', scopes=['reviews:read', 'advertiser:manage:' + offer]))
+    reader = api.issue_api_key(account['partner_id'], api.ApiKeyInput(name='History only', scopes=['reviews:read']))
+    storage.set_status(job, JobStatus.complete, 100, file_name='Ad copy', has_creative=False, offer_ids=[offer])
+    storage.set_report(job, {'offer_id': offer, 'overall_status': 'green', 'summary': 'Reviewed', 'findings': []})
+    storage._convex_call('mutation', 'learning:saveEvidence', {'jobId': job, 'offerId': offer, 'guidelineVersion': 1,
+        'learningVersion': 0, 'fingerprint': 'fixture', 'evidence': {'media_type': 'copy_only',
+            'submitted_ad_copy': {'text': 'Compare quotes'}}, 'complete': True})
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test',
+                                     headers={'Authorization': 'Bearer ' + writer['token']}) as client:
+            base = '/api/v1/advertisers/' + offer
+            config = (await client.get(base + '/approval-settings')).json()
+            assert config['mode'] == 'manual'
+            result = await client.put(base + '/approval-settings', json={'expected_version': config['version'], 'mode': 'strict'})
+            assert result.status_code == 200, result.text
+            result = await client.put(base + '/guidelines', json={'official_guidelines': 'No guaranteed prices.',
+                'enabled': True, 'internal_overrides': [], 'expected_version': 1})
+            assert result.status_code == 200, result.text
+            assert (await client.get(base + '/guidelines/versions/1')).json()['official_guidelines'] == 'No guarantees.'
+            storage._convex_call('mutation', 'reviewReleases:release', {
+                'jobIds': [job], 'offerIds': [offer], 'confirmed': True, 'releasedBy': 'test'})
+            calls = []
+            async def assess(client, model, policy, evidence, images, previous=None):
+                calls.append((model, policy, previous))
+                return {'model': model, 'result': 'green', 'rule': 'No guaranteed prices.',
+                        'evidence': 'Compare quotes', 'explanation': 'No guarantee.', 'durationMs': 1}
+            monkeypatch.setattr(verification, 'assess', assess)
+            await verification.work()
+            assert [row[0] for row in calls] == [verification.REVIEWER, verification.ARBITER]
+            assert calls[0][1]['guidelines'] == 'No guaranteed prices.' and calls[0][2] is None
+            url = f'/api/v1/reviews/{job}/approval'
+            result = (await client.get(url, params={'offer_id': offer})).json()
+            assert result['decision'] == 'approved' and result['verification']['baseVersion'] == 2
+            assert storage.list_client_reviews(offer, offer)[0]['verification']['state'] == 'complete'
+            limited = await client.get(url, params={'offer_id': offer}, headers={'Authorization': 'Bearer ' + reader['token']})
+            assert limited.json()['verification'] == {'mode': 'strict', 'state': 'complete', 'decision': 'approved'}
+            manual = await client.put(url, json={'offer_id': offer, 'decision': 'disapproved', 'feedback_reason': 'business_decision'})
+            assert manual.json()['verification']['state'] == 'overridden'
+            events = storage._convex_call('query', 'activity:list', {'advertiser': offer, 'start': 1, 'end': storage.now_ms()+5000})['events']
+            assert {row['source'] for row in events} >= {'api', 'automation'}
+            assert all(row['advertiser'] == offer for row in events)
+    asyncio.run(check())

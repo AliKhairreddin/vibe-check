@@ -1,3 +1,4 @@
+import { authorizedWebhook, settings as approvalSettings } from './approvalState.ts';
 import { normalizeAllowedOrigins } from "./apiOrigins.ts";
 import { paginationOptsValidator } from "convex/server";
 import { type MutationCtx, type QueryCtx, mutation, query } from "./_generated/server.js";
@@ -30,7 +31,7 @@ function requireSecret(secret: string) {
 
 function normalizeScopes(scopes: string[]) {
   const values = [...new Set(scopes.map((scope) => scope.trim()).filter(Boolean))].sort();
-  if (!values.length || values.some((scope) => !API_SCOPES.has(scope))) {
+  if (!values.length || values.some((scope) => !API_SCOPES.has(scope) && !/^advertiser:manage:[a-z0-9][a-z0-9_-]{0,79}$/.test(scope))) {
     throw new Error("One or more API key scopes are invalid");
   }
   return values;
@@ -507,6 +508,9 @@ export const issueKey = mutation({
       .withIndex("by_partner_id", (q) => q.eq("partnerId", args.partnerId))
       .unique();
     if (!partner) throw new Error("API partner not found");
+    if (args.scopes.some(scope => scope.startsWith('advertiser:manage:') && !partner.sharedReviewOfferIds?.includes(scope.split(':')[2]))) {
+      throw new Error('Advertiser management requires shared history for this offer');
+    }
     const duplicate = await ctx.db
       .query("apiKeys")
       .withIndex("by_token_hash", (q) => q.eq("tokenHash", args.tokenHash))
@@ -1371,7 +1375,21 @@ export const claimWebhookDeliveries = mutation({
         .query("apiPartners")
         .withIndex("by_partner_id", (q) => q.eq("partnerId", delivery.partnerId))
         .unique();
-      if (!partner?.webhookUrl || !partner.webhookSigningSecret) {
+      let eligible = partner?.status === 'active';
+      if (eligible && partner && delivery.eventType === 'approval.updated') {
+        const offerId = delivery.payload.data.offer_id;
+        const link = await ctx.db.query('apiReviewLinks').withIndex('by_job_id', q => q.eq('jobId', delivery.jobId)).unique();
+        const stat = await ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id', q =>
+          q.eq('jobId', delivery.jobId).eq('offerId', offerId)).unique();
+        const config = await approvalSettings(ctx, offerId);
+        const owned = link?.partnerId === partner.partnerId && link.status === 'complete'
+          && (!link.requestedOfferId || link.requestedOfferId === offerId)
+          && (!partner.allowedOfferIds.length || partner.allowedOfferIds.includes(offerId));
+        eligible = Boolean(stat && !stat.withheld && !stat.deletedAt && (owned ||
+          (config.webhookPartner === partner.partnerId && config.webhookKey &&
+          await authorizedWebhook(ctx, offerId, partner.partnerId, config.webhookKey))));
+      }
+      if (!eligible || !partner?.webhookUrl || !partner.webhookSigningSecret) {
         await ctx.db.patch(delivery._id, {
           lastError: "Webhook configuration is unavailable",
           status: "failed",

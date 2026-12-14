@@ -27,7 +27,8 @@ def _evidence_candidates(
 ) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     if frames:
-        candidates.append(frames[0])
+        from .vision import select_frame_records
+        candidates.extend(select_frame_records(list(frames), 8))
     for _offer, finding in _all_findings(report):
         if finding.get('source') not in {'audio', 'onscreen_text', 'visual'}:
             continue

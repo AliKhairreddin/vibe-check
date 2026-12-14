@@ -8,11 +8,15 @@
  * @module
  */
 
+import type * as activity from "../activity.js";
 import type * as advertiserAccounts from "../advertiserAccounts.js";
 import type * as apiJobState from "../apiJobState.js";
 import type * as apiJobs from "../apiJobs.js";
 import type * as apiOrigins from "../apiOrigins.js";
 import type * as apiPartners from "../apiPartners.js";
+import type * as approvalChecks from "../approvalChecks.js";
+import type * as approvalState from "../approvalState.js";
+import type * as approvalTypes from "../approvalTypes.js";
 import type * as automations from "../automations.js";
 import type * as batches from "../batches.js";
 import type * as billing from "../billing.js";
@@ -63,11 +67,15 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  activity: typeof activity;
   advertiserAccounts: typeof advertiserAccounts;
   apiJobState: typeof apiJobState;
   apiJobs: typeof apiJobs;
   apiOrigins: typeof apiOrigins;
   apiPartners: typeof apiPartners;
+  approvalChecks: typeof approvalChecks;
+  approvalState: typeof approvalState;
+  approvalTypes: typeof approvalTypes;
   automations: typeof automations;
   batches: typeof batches;
   billing: typeof billing;

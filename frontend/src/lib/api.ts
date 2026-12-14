@@ -247,7 +247,14 @@ export type ClientReviewDecision = {
   feedback_reason: ClientFeedbackReason | null;
 };
 
+export type Assessment = { result: 'green' | 'yellow' | 'red'; model: string; explanation: string; rule: string; evidence: string };
+export type Verification = {
+  state: 'queued' | 'checking' | 'retrying' | 'attention' | 'failed' | 'complete' | 'overridden' | 'cancelled';
+  mode: 'strict' | 'balanced' | 'manual'; second?: Assessment; tie?: Assessment; baseVersion?: number; verticalVersion?: number;
+  decision?: 'approved' | 'disapproved'; message?: string;
+};
 export type ClientReviewItem = {
+  verification?: Verification;
   released?: boolean;
   batch_complete?: boolean;
   publisher_id?: string | null;
@@ -408,6 +415,7 @@ export type ApiScope =
   | 'scans:read'
   | 'reviews:release'
   | 'approvals:write:kissterra'
+  | `advertiser:manage:${string}`
   | 'approval-emails:send'
   | 'reviews:delete';
 

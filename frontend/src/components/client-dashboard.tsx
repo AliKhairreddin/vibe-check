@@ -22,6 +22,8 @@ import { Menu } from '@base-ui/react/menu';
 import { Popover } from '@base-ui/react/popover';
 import { Users, Link2, CreditCard } from 'lucide-react';
 import { WorkspaceProvider, useWorkspace } from './workspace-context';
+import { ReviewVerification, VerificationBadge } from './automatic-approvals';
+import { useWorkspaceActivity } from './activity-log';
 import { ShareButton } from './share-controls';
 import { EmailBatchesButton } from './release-email-dialog';
 import { ReleaseButton } from './release-controls';
@@ -148,6 +150,10 @@ type ResultFilter = ClientResultFilter;
 type BatchFilter = 'all' | 'unchecked' | 'checked';
 const EMPTY_BATCH_COLOR_FILTERS: Record<string, ResultFilter> = {};
 
+function inVerification(review: ClientReviewItem) {
+  return !review.decision && ['queued', 'checking', 'retrying'].includes(review.verification?.state ?? '');
+}
+
 function reviewRowColumns(publisher: boolean) {
   return publisher
     ? 'min-[1200px]:grid-cols-[minmax(0,1fr)_6rem_5rem_8.5rem_5rem]'
@@ -227,6 +233,8 @@ export function ClientPortalGate({ children }: { children: ReactNode }) {
       document.title = 'Review queue · AdChecked';
     } else if (pathname === '/client/uploads') {
       document.title = 'Uploads & progress · AdChecked';
+    } else if (pathname === '/client/approvals') {
+      document.title = 'Automatic approvals · AdChecked';
     } else if (pathname === '/client/guidelines') {
       document.title = 'Guidelines · AdChecked';
     } else if (pathname === '/client/settings') {
@@ -398,7 +406,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
       enabled: shared ? portal.client_id === selectedClientId && shared.clientIds.includes(portal.client_id) : portal.client_id === selectedClientId || loadBackgroundPortals,
       queryKey: ['client', portal.client_id, 'reviews', ...(shared ? ['shared', shared.token] : [publisherId])],
       queryFn: () => shared ? listSharedReviews(portal.client_id, shared.token) : listClientReviews(portal.client_id, 1000, publisherId),
-      refetchInterval: portal.client_id === selectedClientId ? 30_000 : 120_000,
+      refetchInterval: (query: { state: { data?: ClientReviewList } }) => portal.client_id === selectedClientId ? query.state.data?.reviews.some(inVerification) ? 7_500 : 30_000 : 120_000,
       refetchOnWindowFocus: true,
       staleTime: 30_000,
     })),
@@ -525,6 +533,8 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
     red: reviews.filter((review) => review.ai_status === 'red').length,
   };
   const decisionOverrides = reviews.filter(isClientOverride).length;
+  const verifying = reviews.filter(inVerification).length;
+  const automated = reviews.filter(review => review.verification?.state === 'complete').length;
   function prefetchCreative(review: ClientReviewItem) {
     if (!selectedPortal) return;
     preloadClientReviewImage(selectedPortal.client_id, review.job_id);
@@ -570,7 +580,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
             <div>
               <p className="hidden text-sm font-medium text-muted-foreground sm:block">Creative decisions</p>
               <h1 className="font-heading wrap-anywhere text-2xl font-semibold tracking-tight sm:text-3xl">{shared ? shared.title : 'Review queue'}</h1>
-              <p className="mt-1 text-sm text-muted-foreground">{shared ? 'The creatives from your shared link, ready to review in your workspace.' : session.role === 'publisher' ? 'Review your batches, release them to your advertiser, then send the batch links by email.' : 'Review each creative, apply your final decision, and inspect every finding.'}</p>
+              <p className="mt-1 text-sm text-muted-foreground">{shared ? 'The creatives from your shared link, ready to review in your workspace.' : session.role === 'publisher' ? 'Review your batches, release them to your advertiser, then send the batch links by email.' : 'Track automatic decisions, check the evidence and override a result when needed.'}</p>
               {shared ? <div className="mt-2 flex flex-wrap items-center gap-3 text-sm"><CreativeDownloadButton token={shared.token} /><Link to="/client/reviews" className="font-medium underline underline-offset-4">Show all creatives</Link><a href={`/share/${encodeURIComponent(shared.token)}`} className="text-muted-foreground underline underline-offset-4">Back to shared preview</a></div> : null}
             </div>
             {selectedQuery?.data ? <div className="flex flex-wrap items-center gap-2">
@@ -593,8 +603,8 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                 <section className="grid gap-px overflow-hidden rounded-xl border bg-border grid-cols-2 xl:grid-cols-4" aria-label="Decision summary">
                   <ReviewMetric icon={Files} label="Unique creatives" value={reviews.length} detail={shared ? 'From shared link' : `${allGroups.length} batch${allGroups.length === 1 ? '' : 'es'}`} />
                   <ReviewMetric icon={CheckCircle2} label="Current green" value={statusCounts.green} detail={`${counts.approved} approved`} tone="success" />
-                  <ReviewMetric icon={Clock3} label="Needs decision" value={counts.pending} detail={counts.pending ? 'Awaiting advertiser' : 'Everything reviewed'} tone="warning" />
-                  <ReviewMetric icon={Sparkles} label="Decision overrides" value={decisionOverrides} detail="Different from AI" tone="danger" />
+                  <ReviewMetric icon={Clock3} label={verifying ? 'Pending' : 'Needs decision'} value={counts.pending} detail={verifying ? verifying + ' verifying' : counts.pending ? 'Awaiting advertiser' : 'Everything reviewed'} tone="warning" />
+                  <ReviewMetric icon={Sparkles} label={automated ? 'Automatic decisions' : 'Decision overrides'} value={automated || decisionOverrides} detail={automated ? 'Verified at release' : 'Different from AI'} tone="danger" />
                 </section>
 
                 <section className="grid gap-3 rounded-xl border bg-card p-3 shadow-xs lg:grid-cols-2" aria-label="Result layers">
@@ -614,7 +624,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                       { label: 'Red', tone: 'danger', value: aiStatusCounts.red },
                     ]}
                   />
-                  <p className="text-xs text-muted-foreground lg:col-span-2">Results start with AdChecked’s assessment. Approval turns a result green and disapproval turns it red. Pending creatives still need a decision.</p>
+                  <p className="text-xs text-muted-foreground lg:col-span-2">Green means approved and red means rejected once a decision is recorded. Pending items may still be under verification.</p>
                 </section>
               </div>
             </>
@@ -767,7 +777,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                 const green = group.reviews.filter((review) => effectiveReviewStatus(review) === 'green').length;
                 const pending = wholeGroup.reviews.filter((review) => !review.decision).map((review) => review.job_id);
                 const recommendedPending = group.reviews
-                  .filter((review) => !review.decision && aiDecision(review) === 'approved')
+                  .filter((review) => !review.decision && !review.verification && aiDecision(review) === 'approved')
                   .map((review) => review.job_id);
                 return (
                   <Card key={group.id} className="gap-0 overflow-hidden py-0">
@@ -797,7 +807,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                         <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-expanded={isExpanded} onClick={() => setExpandedGroups((current) => toggleSetValue(current, group.id))}>
                           {isExpanded ? <ChevronDown className="size-4 shrink-0" /> : <ChevronRight className="size-4 shrink-0" />}
                           <span className="min-w-0 truncate font-semibold">{formatBatchTitle(group)}</span>
-                          <Badge variant="outline" className="hidden sm:inline-flex">{pending.length ? 'Needs review' : 'Reviewed'}</Badge>
+                          <Badge variant="outline" className="hidden sm:inline-flex">{pending.length ? wholeGroup.reviews.every(r => r.decision || inVerification(r)) ? 'Verifying' : 'Needs review' : 'Reviewed'}</Badge>
                         </button>
                       </div>
                       {group.kind === 'batch' ? (
@@ -959,6 +969,7 @@ export function ClientPortalFrame({ children, workspaceName }: {
   const { clientId, publisherId, setClientId, setPublisherId } = useWorkspace();
   const pathname = useRouterState({ select: (state) => appPathname(state.location.pathname) });
   const canManageGuidelines = session.role === 'client';
+  useWorkspaceActivity(pathname.match(/^\/client\/([^/]+)\/(?:batches|reviews)\//)?.[1] ?? clientId, pathname);
   const availableVerticals = useQuery({ queryKey: ['workspace-verticals', clientId], queryFn: () => listWorkspaceVerticals(clientId), enabled: Boolean(clientId), staleTime: 30_000 });
   const publishers = useQuery({ queryKey: ['publishers', clientId], queryFn: () => listPublishers(clientId), enabled: session.role !== 'publisher' && Boolean(clientId) && pathname !== '/client/guidelines' && pathname !== '/client/setup' });
   const [sidebarOpen, setSidebarOpen] = useState(() => {
@@ -1100,6 +1111,7 @@ export function ClientPortalFrame({ children, workspaceName }: {
         <SidebarFooter className="gap-3 border-t border-sidebar-border p-3 group-data-[collapsible=icon]:p-2">
           <nav aria-label="Account navigation">
             <SidebarMenu>
+              {canManageGuidelines && !isDemo() ? <SidebarMenuItem><SidebarMenuButton aria-current={pathname === '/client/approvals' ? 'page' : undefined} isActive={pathname === '/client/approvals'} tooltip="Automatic approvals" onClick={() => void navigate({ to: '/client/approvals' })}><ShieldCheck /><span>Automatic approvals</span></SidebarMenuButton></SidebarMenuItem> : null}
               {canManageGuidelines ? <SidebarMenuItem><SidebarMenuButton aria-current={pathname === '/client/guidelines' ? 'page' : undefined} isActive={pathname === '/client/guidelines'} tooltip="Guidelines" onClick={() => void navigate({ to: '/client/guidelines' })}><BookOpen /><span>Guidelines</span></SidebarMenuButton></SidebarMenuItem> : null}
               {session.role !== 'publisher' ? (
                 <SidebarMenuItem>
@@ -1246,6 +1258,7 @@ function CreativeReviewCard({ clientId, density, isExpanded, isSaving: externall
   }
 
   function resetDecision() {
+    if (review.verification?.state === 'complete' && !window.confirm('Reset this automatic decision to pending so you can decide manually?')) return;
     setDraftDecision(null);
     setIsNoteOpen(false);
     void saveDecision({ decision: 'pending' });
@@ -1280,28 +1293,28 @@ function CreativeReviewCard({ clientId, density, isExpanded, isSaving: externall
         </div>
         {view === 'list' ? <div><StatusBadge status={effectiveStatus} /></div> : null}
         {view === 'list' ? <span className="text-xs tabular-nums text-muted-foreground max-[1199px]:justify-self-end">{review.preview.finding_count} finding{review.preview.finding_count === 1 ? '' : 's'}</span> : null}
-        {view === 'list' ? <div className={session.role !== 'publisher' ? 'col-span-2 min-[1200px]:col-span-1' : undefined}>{session.role === 'publisher' ? <Badge variant="outline">{review.decision?.decision ?? 'Awaiting advertiser'}</Badge> : review.decision ? <ClientDecisionBadge decision={review.decision.decision} /> : <Badge variant="outline">Pending</Badge>}</div> : null}
+        {view === 'list' ? <div className={session.role !== 'publisher' ? 'col-span-2 min-[1200px]:col-span-1' : undefined}>{review.verification && review.verification.state !== 'cancelled' ? <VerificationBadge review={review} /> : session.role === 'publisher' ? <Badge variant="outline">{review.decision?.decision ?? 'Awaiting advertiser'}</Badge> : review.decision ? <ClientDecisionBadge decision={review.decision.decision} /> : <Badge variant="outline">Pending</Badge>}</div> : null}
         <div className={cn('min-w-0', view === 'grid' ? 'grid gap-3' : cn('flex flex-wrap items-center gap-2', session.role === 'publisher' ? 'justify-end' : 'col-span-2 min-[1200px]:col-span-1 min-[1200px]:justify-end'))}>
           {view === 'grid' && density !== 'compact' && !isExpanded ? (
-            <p className="line-clamp-2 wrap-anywhere text-sm leading-5 text-muted-foreground">{review.issue_summary || review.preview.summary}</p>
+            <p className="line-clamp-2 wrap-anywhere text-sm leading-5 text-muted-foreground">{review.verification?.state === 'complete' ? review.verification.message || review.verification.tie?.explanation || review.verification.second?.explanation : review.issue_summary || review.preview.summary}</p>
           ) : null}
           {view === 'grid' ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge status={effectiveStatus} />
-                {session.role === 'publisher' ? <Badge variant="outline">{review.decision?.decision ?? 'Awaiting advertiser'}</Badge> : review.decision ? <ClientDecisionBadge decision={review.decision.decision} /> : <Badge variant="outline">Pending</Badge>}
+                {review.verification && review.verification.state !== 'cancelled' ? <VerificationBadge review={review} /> : session.role === 'publisher' ? <Badge variant="outline">{review.decision?.decision ?? 'Awaiting advertiser'}</Badge> : review.decision ? <ClientDecisionBadge decision={review.decision.decision} /> : <Badge variant="outline">Pending</Badge>}
               </div>
               <ShareButton jobIds={[review.job_id]} clientId={clientId} size="xs" label="Share" />
             </div>
           ) : <ShareButton jobIds={[review.job_id]} clientId={clientId} size="xs" label="Share" />}
-          {session.role !== 'publisher' ? <div role="group" aria-label={`Decision for ${review.file_name}`} className={cn('flex flex-wrap items-center gap-2', view === 'grid' && 'border-t pt-3')}>
+          {session.role !== 'publisher' && !inVerification(review) ? <div role="group" aria-label={`Decision for ${review.file_name}`} className={cn('flex flex-wrap items-center gap-2', view === 'grid' && 'border-t pt-3')}>
           {review.decision ? (
             <>
               <Button type="button" size={view === 'grid' ? 'sm' : 'xs'} className={view === 'grid' ? 'min-h-11 flex-1 sm:min-h-9' : undefined} variant="ghost" disabled={isSaving} onClick={() => setIsNoteOpen((open) => !open)}>
                 <MessageSquareText />{review.decision.feedback_note ? 'Edit note' : 'Add note'}
               </Button>
               <Button type="button" size={view === 'grid' ? 'sm' : 'xs'} className={view === 'grid' ? 'min-h-11 flex-1 sm:min-h-9' : undefined} variant="outline" disabled={isSaving} onClick={resetDecision}>
-                <RotateCcw />Reset
+                <RotateCcw />{review.verification?.state === 'complete' ? 'Override' : 'Reset'}
               </Button>
             </>
           ) : (
@@ -1392,6 +1405,7 @@ function InlineCreativeDetails({ clientId, review }: { clientId: string; review:
           </ul>
         ) : <p className="text-sm text-muted-foreground">No policy flags were found.</p>}
       </div>
+      <ReviewVerification review={detail.data?.review ?? review} clientId={clientId} />
       <CreativeTextPanel text={detail.data?.creative_text} />
       <div className="flex flex-wrap gap-2">
         {preview.google_drive_url ? <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={preview.google_drive_url} target="_blank" rel="noreferrer"><ExternalLink />Open in Drive</a> : null}
@@ -1411,7 +1425,7 @@ function ClientReviewDetail() {
     queryFn: () => getClientReview(clientId, jobId),
     enabled: Boolean(portal),
     refetchOnWindowFocus: true,
-    refetchInterval: 30_000,
+    refetchInterval: query => query.state.data && inVerification(query.state.data.review) ? 5_000 : 30_000,
     staleTime: 60_000,
   });
   const decisionMutation = useMutation({
@@ -1449,7 +1463,7 @@ function ClientReviewDetail() {
   const { evidence_frames: evidenceFrames, google_drive_url: googleDriveUrl, report, review } = query.data;
   return (
     <ClientPortalFrame>
-      <div className="mx-auto grid max-w-7xl gap-5">
+      <div className="mx-auto grid w-full min-w-0 max-w-7xl gap-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link to="/client/reviews" className={buttonVariants({ variant: 'outline', size: 'sm' })} onClick={() => sessionStore.setItem(SELECTED_CLIENT_KEY, clientId)}>Back to reviews</Link>
           <div className="flex flex-wrap gap-2"><ShareButton jobIds={[jobId]} clientId={clientId} />{session.role !== 'publisher' ? <DecisionControl clientId={clientId} review={review} isSaving={decisionMutation.isPending} onDecide={(input) => decisionMutation.mutateAsync(input)} /> : <Badge variant="outline">{review.decision?.decision ?? 'Awaiting advertiser'}</Badge>}</div>
@@ -1459,7 +1473,7 @@ function ClientReviewDetail() {
           <CardHeader className="max-sm:flex max-sm:flex-col">
             <CardTitle as="h1" className="min-w-0 max-w-full wrap-anywhere text-xl">{review.file_name}</CardTitle>
             <CardDescription>{formatDateTime(review.created_at)} · {mediaLabel(review.media_kind)}</CardDescription>
-            <CardAction className="max-sm:mt-1"><AiRecommendation status={review.ai_status} /></CardAction>
+            <CardAction className="max-sm:mt-1">{review.verification ? <Badge variant="outline">Initial review · {statusLabel(review.ai_status)}</Badge> : <AiRecommendation status={review.ai_status} />}</CardAction>
           </CardHeader>
           <CardContent className="flex flex-col gap-4 sm:flex-row">
             {review.media_kind !== 'copy_only' ? (
@@ -1485,6 +1499,7 @@ function ClientReviewDetail() {
             </div>
           </CardContent>
         </Card>
+        <ReviewVerification review={review} clientId={clientId} />
 
         <CreativeTextPanel text={query.data.creative_text} />
 
@@ -1635,7 +1650,7 @@ function DecisionControl({ clientId, isSaving: externallySaving, onDecide, revie
   return (
     <div className="grid justify-items-end gap-2">
       <div className="flex flex-wrap items-center justify-end gap-1">
-        {review.decision ? (
+        {inVerification(review) ? <VerificationBadge review={review} /> : review.decision ? (
           <>
             <ClientDecisionBadge decision={review.decision.decision} />
             <Button type="button" size="xs" variant="ghost" disabled={isSaving} onClick={() => setIsNoteOpen((open) => !open)}>

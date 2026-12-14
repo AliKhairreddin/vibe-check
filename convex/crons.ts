@@ -8,4 +8,5 @@ crons.interval('Telegram daily roundup', { minutes: 5 }, makeFunctionReference<'
 crons.interval('Telegram email delivery check', { minutes: 5 }, makeFunctionReference<'mutation'>('telegramMilestones:checkDelivery'));
 crons.interval('Recover Lemonmaxx status sync', { minutes: 1 }, makeFunctionReference<'mutation'>('lemonmaxx:recover'));
 crons.interval('Expire platform traffic counters and inactive instances', { hours: 1 }, makeFunctionReference<'mutation'>('platform:cleanupTraffic'));
+crons.interval("Expire activity after one year", { minutes: 15 }, makeFunctionReference<"mutation">("activity:expire"));
 export default crons;

@@ -98,6 +98,14 @@ const endpoints: Array<{
     title: 'Check review status',
   },
   {
+    method: 'GET', path: '/advertisers/{client_id}/guidelines', scope: 'advertiser:manage:{client_id}', title: 'Read advertiser guidelines',
+    description: 'Read the current policy and version. PUT saves official_guidelines, internal_overrides, enabled and expected_version. Use /verticals to read category rules and /guidelines/versions/{version} to preview history.',
+  },
+  {
+    method: 'PUT', path: '/advertisers/{client_id}/approval-settings', scope: 'advertiser:manage:{client_id}', title: 'Control automatic approvals',
+    description: 'GET returns the current mode and version. PUT accepts mode (strict, balanced or manual), expected_version and optional subscribe for signed approval.updated events. The approval endpoint includes verification details.',
+  },
+  {
     method: 'POST', path: '/reviews/{review_id}/release', scope: 'reviews:release', title: 'Release for client approval',
     description: 'Send offer_id to give the selected advertiser access to a completed review you submitted.',
   },
@@ -110,8 +118,8 @@ const endpoints: Array<{
     description: 'Read the current advertiser decision for the creative and offer. Forward to downstream tools when decision is approved.',
   },
   {
-    method: 'PUT', path: '/reviews/{review_id}/approval', scope: 'approvals:write:kissterra', title: 'Submit Kissterra’s decision',
-    description: 'Send offer_id=kissterra and decision=approved or disapproved for a released creative. Both dashboards show the decision. Include feedback_reason when overriding a green or red result.',
+    method: 'PUT', path: '/reviews/{review_id}/approval', scope: 'advertiser:manage:{client_id}', title: 'Override an advertiser decision',
+    description: 'Send offer_id and decision=approved or disapproved for a released creative. The existing approvals:write:kissterra grant still supports Kissterra decisions. Include feedback_reason when overriding a green or red result.',
   },
   {
     description: 'Return the complete offer-specific compliance report once processing finishes.',

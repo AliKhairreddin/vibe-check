@@ -237,6 +237,7 @@ async def _review_offer(
     evidence_note:str,
     job_id:str = '',
     ocr_coverage:dict | None = None,
+    silent_video:bool = False,
 )->OfferComplianceResult:
     policy_text,policy_sources=build_policy_context(meta.policy_text, profile)
     # Raw disagreements no longer bypass the tested, versioned learning process.
@@ -274,7 +275,7 @@ async def _review_offer(
     report.learning_version=int(learning_context.get('version', 0)) if not meta.policy_text.strip() and not scoped_policy else 0
     report.applied_learning=applied_learning
     if job_id:
-        await learning.persist_evidence(job_id, profile, {**evidence, 'additional_policy_present':bool(meta.policy_text.strip()) or scoped_policy}, report.learning_version)
+        await learning.persist_evidence(job_id, profile, {**evidence, 'silent_video':silent_video, 'ocr_truncated':len(ocr)>200, 'additional_policy_present':bool(meta.policy_text.strip()) or scoped_policy}, report.learning_version)
     report.offer_id=profile.offer_id
     report.offer_name=profile.display_name
     report.guideline_version=profile.version
@@ -488,6 +489,8 @@ async def process_job(job_id:str, media_path:Path|None, media_kind:MediaKind, me
                     evidence_note,
                     job_id=job_id,
                     ocr_coverage=ocr_result.coverage(),
+                    silent_video=bool(media_metadata.get('streams')) and all(
+                        stream.get('codec_type') != 'audio' for stream in media_metadata['streams']),
                 )
                 for profile in profiles
             ])

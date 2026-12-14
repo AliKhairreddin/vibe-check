@@ -593,9 +593,13 @@ async def optional_password_gate(request: Request, call_next):
     ):
         return JSONResponse({'detail':'Invalid or missing x-app-password'}, status_code=401)
     response=await call_next(request)
+    if request.method == 'POST' and path.endswith('/release') and response.status_code < 300:
+        start_background_task(verification.process_pending())
+    if is_client_portal or is_partner_api:
+        await activity.audit(request, response.status_code)
     if not is_internal_api:
         platform_monitoring.record_request(response.status_code)
-    if is_client_portal or is_public_share:
+    if is_client_portal or is_public_share or path == '/api/admin/activity':
         response.headers['cache-control']='no-store'
         response.headers['referrer-policy']='no-referrer'
         response.headers['x-robots-tag']='noindex, nofollow'
@@ -658,6 +662,7 @@ async def require_api_principal(request:Request, scope:str)->ApiPrincipal:
         principal.require_scope(scope)
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from None
+    request.state.api_principal = principal
     return principal
 
 
@@ -1057,10 +1062,12 @@ def authenticate_client(request:Request)->dict:
     hostname=raw_host.split(':',1)[0]
     if hostname == 'app.adchecked.com':
         raise HTTPException(401, 'Sign in to continue.')
-    return authenticate_client_credentials(
+    session = authenticate_client_credentials(
         request.headers.get(CLIENT_USERNAME_HEADER,''),
         request.headers.get(CLIENT_PASSWORD_HEADER,''),
     )
+    request.state.client_session = session
+    return session
 
 
 def public_client_session(session:dict)->dict:
@@ -1256,13 +1263,17 @@ def api_webhook_secret_rotate(partner_id:str, request:Request):
         raise partner_storage_error(exc) from None
 
 
-def public_client_review(value:dict)->dict:
+def public_client_review(value:dict, *, advertiser=False)->dict:
+    check = value.get('verification')
+    if check and not advertiser:
+        check = {key: check[key] for key in ('state', 'mode', 'decision') if key in check}
     decision=value.get('decision') if isinstance(value.get('decision'), dict) else None
     previous_decision=value.get('previousDecision') if isinstance(value.get('previousDecision'), dict) else None
     preview=value.get('preview') if isinstance(value.get('preview'), dict) else {}
     return {
         'released':value.get('released', True),
         'batch_complete':value.get('batchComplete', True),
+        **({'verification': check} if check else {}),
         'ai_status':value.get('aiStatus'),
         'effective_status':value.get('effectiveStatus') or value.get('aiStatus'),
         'batch_created_at':value.get('batchCreatedAt') or value.get('createdAt'),
@@ -1434,6 +1445,7 @@ async def create_client_session(request:Request):
         str(payload.get('username') or ''),
         str(payload.get('password') or ''),
     )
+    request.state.client_session = session
     session_payload={
         **session,
         'credential_fingerprint':current_client_credential_fingerprint(session),
@@ -1459,6 +1471,7 @@ def get_client_session(request:Request):
 
 @app.delete('/api/client/session')
 def delete_client_session(request:Request):
+    client_cookie_session(request)
     response=JSONResponse({'signed_out':True})
     clear_session_cookie(response,request,CLIENT_SESSION_COOKIE)
     response.headers['cache-control']='no-store'
@@ -1481,7 +1494,7 @@ def client_reviews(client_id:str, request:Request, limit:int=1000, publisher_id:
     return {
         'client_id':client_id,
         'display_name':config['display_name'],
-        'reviews':[public_client_review(review) for review in reviews],
+        'reviews':[public_client_review(review, advertiser=session['role'] == 'client') for review in reviews],
     }
 
 
@@ -1529,7 +1542,7 @@ def client_review_detail(client_id:str, job_id:str, request:Request):
         return {
             'client_id':client_id,
             'display_name':config['display_name'],
-            'review':public_client_review(fast_detail.get('review') or {}),
+            'review':public_client_review(fast_detail.get('review') or {}, advertiser=authenticate_client(request)['role'] == 'client'),
             'report':fast_detail.get('report'),
             'evidence_frames':public_evidence_frames(
                 job_id,
@@ -1616,10 +1629,12 @@ def decide_client_review(
         raise HTTPException(403, 'Only the advertiser can make approval decisions.')
     if payload.decision == 'pending':
         try:
-            clear_client_review_decision(client_id, config['offer_id'], job_id)
+            clear_client_review_decision(client_id, config['offer_id'], job_id, session['username'])
+            request.state.decision_recorded = True
         except FileNotFoundError:
             raise HTTPException(404, 'Review not found.') from None
         return None
+    request.state.decision_recorded = True
     try:
         value=set_client_review_decision(
             client_id,
@@ -1984,6 +1999,7 @@ async def partner_create_job(payload:ApiJobInput|ApiBatchJobInput,request:Reques
         external_id=payload.asset_id if isinstance(payload,ApiJobInput) else '',
         offer_name=payload.offer_name,
     )
+    request.state.offer_ids = [profile.offer_id for profile in meta.offer_profiles]
     max_bytes=min(
         principal.max_upload_mb,
         int(os.getenv('MAX_UPLOAD_MB','400')),
@@ -2097,6 +2113,7 @@ async def partner_create_review(
         external_id=external_id,
         offer_name=offer_name,
     )
+    request.state.offer_ids = [profile.offer_id for profile in meta.offer_profiles]
     upload=creative or video
     if upload is None:
         if not meta.has_ad_copy:
@@ -2258,6 +2275,7 @@ async def partner_scan_creative(
         scene_detection=scene_detection,
         external_id=ad_id,
     )
+    request.state.offer_ids = [profile.offer_id for profile in meta.offer_profiles]
     file_name=Path(creative.filename or 'creative').name or 'creative'
     try:
         media_kind=detect_media_kind(file_name,creative.content_type)
@@ -2518,6 +2536,7 @@ async def partner_complete_upload(
         external_id=external_id,
         offer_name=offer_name,
     )
+    request.state.offer_ids = [profile.offer_id for profile in meta.offer_profiles]
     chunks_dir=upload_dir/UPLOAD_CHUNKS_DIR
     chunk_paths=[chunks_dir/f'{index:06d}.part' for index in range(int(metadata['chunk_count']))]
     if any(not path.exists() for path in chunk_paths):
@@ -2869,6 +2888,7 @@ async def partner_review_frame(job_id:str,filename:str,request:Request):
 async def partner_delete_review(job_id:str,request:Request):
     principal=await require_api_principal(request,'reviews:delete')
     review=await strictly_owned_api_review(principal,job_id)
+    request.state.offer_ids = review.get('offer_ids')
     if review.get('status') not in {'complete','failed'}:
         raise HTTPException(409,'Only completed or failed reviews can be deleted.')
     try:
@@ -2905,6 +2925,7 @@ async def tick_review_automations(request:Request):
     start_background_task(deliver_batch_notifications_in_background())
     start_background_task(maintain_partner_api_in_background())
     start_background_task(learning.process_pending())
+    start_background_task(verification.process_pending())
     return {'runs':[result.model_dump(mode='json') for result in results]}
 
 
@@ -4074,6 +4095,10 @@ workspaces.register(app)
 release_emails.register(app)
 partner_approvals.register(app)
 platform_monitoring.register(app)
+from .review_pipeline import verification
+from . import activity, approval_settings
+activity.register(app)
+approval_settings.register(app)
 
 static=Path('frontend/dist')
 if static.exists():

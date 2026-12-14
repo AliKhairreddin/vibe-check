@@ -59,6 +59,7 @@ def register(app):
             raise HTTPException(409, 'This email is already in use. Sign in instead.')
         row = billing.call('signup', 'create', {'clientId': f'workspace-{uuid.uuid4().hex}', 'email': payload.email, 'name': payload.workspace_name, 'passwordHash': workspaces.hash_password(payload.password)}, 'mutation')
         session = billing.advertiser_session(row)
+        request.state.client_session = session
         response = JSONResponse(public_client_session(session), status_code=201)
         token = encode_session_token('client', {**session, 'credential_fingerprint': credential_fingerprint(row['username'], str(row['authVersion']))})
         set_session_cookie(response, request, CLIENT_SESSION_COOKIE, token)

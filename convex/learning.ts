@@ -59,10 +59,14 @@ export async function enqueueLearning(ctx: MutationCtx, offerId: string, invalid
 
 export const saveEvidence = mutation({
   args: { secret: v.string(), jobId: v.string(), offerId: v.string(), guidelineVersion: v.number(),
-    learningVersion: v.number(), fingerprint: v.string(), evidence: v.any(), complete: v.boolean() },
+    learningVersion: v.number(), fingerprint: v.string(), evidence: v.any(), complete: v.boolean(), releaseEvidence: v.optional(v.any()) },
   returns: v.null(),
-  handler: async (ctx, { secret, ...args }) => {
+  handler: async (ctx, { secret, releaseEvidence, ...args }) => {
     authorize(secret);
+    if (releaseEvidence && getConvexSize(releaseEvidence) <= 850000) {
+      const saved = await ctx.db.query('approvalEvidence').withIndex('by_job', q => q.eq('jobId', args.jobId)).unique();
+      if (!saved) await ctx.db.insert('approvalEvidence', { jobId: args.jobId, evidence: releaseEvidence });
+    }
     if (getConvexSize(args) > 70_000) throw new Error('Learning evidence exceeds the bounded snapshot size.');
     const existing = await ctx.db.query('learningEvidence').withIndex('by_job_id_and_offer_id', q =>
       q.eq('jobId', args.jobId).eq('offerId', args.offerId)).unique();
@@ -107,6 +111,7 @@ export const dataset = query({
     const rows = [];
     // Bounded materialization, newest current-policy examples. No raw media is copied.
     for (const decision of decisions) {
+      if (decision.automated) continue;
       if (rows.length >= 80) break;
       const [evidence, review] = await Promise.all([
         ctx.db.query('learningEvidence').withIndex('by_job_id_and_offer_id', q => q.eq('jobId', decision.jobId).eq('offerId', args.offerId)).unique(),
@@ -156,7 +161,7 @@ export const finish = mutation({
       }
     }
     const decisions = await ctx.db.query('clientReviewDecisions').withIndex('by_offer_id_and_decided_at', q => q.eq('offerId', args.offerId)).order('desc').take(250);
-    const byId = new Map(decisions.map(x => [`${x._id}@${x.decidedAt}`, x]));
+    const byId = new Map(decisions.filter(x => !x.automated).map(x => [`${x._id}@${x.decidedAt}`, x]));
     const allIds = new Set([...args.decisionIds, ...args.lessons.flatMap(x => [...x.supportingDecisionIds, ...x.contradictingDecisionIds])]);
     if ([...allIds].some(id => !byId.has(id))) return false;
     for (const lesson of args.lessons.filter(x => !currentKeys.has(x.key))) {
@@ -258,7 +263,7 @@ export const dashboard = query({
     const current = state ? await versionFor(ctx, args.offerId, state.version) : null;
     return { state, current: current ? { ...current, effectiveText: effectiveText(current.baseText, current.lessons) } : null, profile: profile ? { offerId: profile.offerId, version: profile.version, baseText: policyText(profile) } : null,
       versions: versions.slice(0, 2).map(x => ({ ...x, effectiveText: effectiveText(x.baseText, x.lessons) })), nextBeforeVersion: versions.length > 2 ? versions[1].version : null,
-      runs, decisions: decisions.map(d => ({ id: `${d._id}@${d.decidedAt}`, jobId: d.jobId,
+      runs, decisions: decisions.filter(d => !d.automated).map(d => ({ id: `${d._id}@${d.decidedAt}`, jobId: d.jobId,
         decision: d.decision, aiStatus: d.aiStatus, decidedAt: d.decidedAt, note: d.feedbackNote ?? '', reason: d.feedbackReason ?? '', scope: d.feedbackScope ?? null })) };
   },
 });

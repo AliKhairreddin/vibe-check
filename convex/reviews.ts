@@ -969,6 +969,8 @@ export const softDelete = mutation({
     }
 
     if (hasReviewReleases(review)) throw new Error("Released reviews cannot be deleted");
+    const extra = await ctx.db.query('approvalEvidence').withIndex('by_job', q => q.eq('jobId', args.jobId)).unique();
+    if (extra) await ctx.db.delete(extra._id);
 
     const media = await ctx.db.query('reviewMedia').withIndex('by_job_id', q => q.eq('jobId', args.jobId)).unique();
     if (media) { await ctx.storage.delete(media.storageId); await ctx.db.delete(media._id); }

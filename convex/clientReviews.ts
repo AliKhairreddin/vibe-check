@@ -1,3 +1,5 @@
+import { checkFor, publicCheck, manualOverride, notifyDecision } from './approvalState.ts';
+import { log } from './activity.ts';
 import { creativeText } from './creativeText.ts';
 import { mutation, query } from "./_generated/server.js";
 import { ConvexError, type Infer, v } from "convex/values";
@@ -64,6 +66,7 @@ const previewValidator = v.object({
   summary: v.string(),
 });
 const reviewValidator = v.object({
+  verification: v.optional(v.any()),
   released: v.boolean(),
   batchComplete: v.boolean(),
   publisherId: v.optional(v.string()),
@@ -108,7 +111,7 @@ function objectValue(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function offerReport(value: unknown, offerId: string): Record<string, unknown> | null {
+export function offerReport(value: unknown, offerId: string): Record<string, unknown> | null {
   const report = objectValue(value);
   if (!report) return null;
   const offerResults = Array.isArray(report.offer_results) ? report.offer_results : [];
@@ -253,6 +256,7 @@ export const list = query({
       if (!statsByJobId.has(stat.jobId)) statsByJobId.set(stat.jobId, stat);
     }
     const stats = [...statsByJobId.values()];
+    const checks = await Promise.all(stats.map(stat => checkFor(ctx, stat.jobId, args.offerId)));
     const ownership = await Promise.all(stats.map(stat => ctx.db.query("publisherSubmissions").withIndex("by_client_id_and_job_id", q => q.eq("clientId", args.clientId).eq("jobId", stat.jobId)).unique()));
     const [legacyReviews, legacyReports, decisions, decisionHistory] = await Promise.all([
       Promise.all(stats.map((stat) => stat.previewReady && stat.fileName !== undefined
@@ -321,6 +325,7 @@ export const list = query({
       });
       return [{
         released: !stat.withheld,
+        verification: publicCheck(checks[index], true),
         batchComplete: !batchId || Boolean(batch && batch.items.length >= batch.expectedCount && batch.items.every(item => ['complete', 'failed', 'upload_failed'].includes(item.status))),
         ...(ownership[index] ? { publisherId: ownership[index]!.publisherId } : {}),
         aiStatus,
@@ -421,6 +426,7 @@ export const getDetail = query({
       googleDriveUrl: driveUrl(review),
       report,
       review: {
+        verification: publicCheck(await checkFor(ctx, args.jobId, args.offerId)),
         released: !stat.withheld,
         batchComplete: !review.batchId || Boolean(batch && batch.items.length >= batch.expectedCount && batch.items.every(item => ['complete', 'failed', 'upload_failed'].includes(item.status))),
         aiStatus,
@@ -529,7 +535,7 @@ export const decide = mutation({
   },
 });
 
-export async function recordAdvertiserDecision(ctx: MutationCtx, args: Infer<typeof decisionInput>) {
+export async function recordAdvertiserDecision(ctx: MutationCtx, args: Infer<typeof decisionInput>, automatedVersion?: number) {
   const stat = await ctx.db
     .query("reviewOfferStats")
     .withIndex("by_job_id_and_offer_id", (q) =>
@@ -549,7 +555,7 @@ export async function recordAdvertiserDecision(ctx: MutationCtx, args: Infer<typ
   if (feedbackNote.length > MAX_FEEDBACK_NOTE_LENGTH) {
     throw new ConvexError(`Feedback note must be ${MAX_FEEDBACK_NOTE_LENGTH} characters or fewer`);
   }
-  if (isOverride && !args.feedbackReason) {
+  if (automatedVersion === undefined && isOverride && !args.feedbackReason) {
     throw new ConvexError("Tell us why your decision differs from AdChecked");
   }
   if (
@@ -602,7 +608,7 @@ export async function recordAdvertiserDecision(ctx: MutationCtx, args: Infer<typ
     updatedAt: now,
     ...(args.feedbackScope ? { feedbackScope: args.feedbackScope } : {}),
     ...(args.findingIndex !== undefined ? { findingIndex: args.findingIndex } : {}),
-    ...(typeof fullReport?.guideline_version === 'number' ? { guidelineVersion: fullReport.guideline_version } : {}),
+    ...(automatedVersion !== undefined ? { automated: true, guidelineVersion: automatedVersion } : typeof fullReport?.guideline_version === 'number' ? { guidelineVersion: fullReport.guideline_version } : {}),
     ...(typeof fullReport?.learning_version === 'number' ? { learningVersion: fullReport.learning_version } : {}),
     ...(feedbackNote ? { feedbackNote } : {}),
     ...(args.feedbackReason ? { feedbackReason: args.feedbackReason } : {}),
@@ -618,7 +624,15 @@ export async function recordAdvertiserDecision(ctx: MutationCtx, args: Infer<typ
     await ctx.db.insert("clientReviewDecisions", { ...value, createdAt: now });
   }
   await ctx.db.patch(stat._id, { updatedAt: now });
-  await enqueueLearning(ctx, args.offerId, Boolean(existing));
+  if (automatedVersion === undefined) {
+    await manualOverride(ctx, args.jobId, args.offerId);
+    await enqueueLearning(ctx, args.offerId, Boolean(existing && !existing.automated));
+  }
+  await log(ctx, { advertiser: args.offerId, publisher: stat.publisherId ?? undefined, actor: args.reviewer ?? args.clientId,
+    source: automatedVersion !== undefined ? 'automation' : args.reviewer?.includes(' API (') ? 'api' : 'dashboard',
+    action: (existing ? existing.decision === args.decision ? 'Edited feedback · ' : 'Overrode decision · ' : '') +
+      (args.decision === 'approved' ? 'Approved' : 'Rejected'), target: args.jobId, status: 200 });
+  if (existing?.decision !== args.decision) await notifyDecision(ctx, args.jobId, args.offerId, args.decision, automatedVersion !== undefined);
   await queueDecisionNotification(ctx, args.jobId, args.offerId);
   if (existing?.decision !== args.decision) await queueStatusSync(ctx, args.jobId, args.offerId, args.decision);
   return {
@@ -673,6 +687,7 @@ export const listCalibrationExamples = query({
 
 export const clearDecision = mutation({
   args: {
+    reviewer: v.optional(v.string()),
     secret: v.string(),
     clientId: v.string(),
     offerId: v.string(),
@@ -704,7 +719,11 @@ export const clearDecision = mutation({
     await archiveDecision(ctx, existing, now);
     await ctx.db.delete(existing._id);
     await ctx.db.patch(stat._id, { updatedAt: now });
-    await enqueueLearning(ctx, args.offerId, true);
+    await manualOverride(ctx, args.jobId, args.offerId);
+    await log(ctx, { advertiser: args.offerId, publisher: stat.publisherId ?? undefined, actor: args.reviewer ?? args.clientId,
+      source: 'dashboard', target: args.jobId, action: 'Reset decision to pending', status: 200 });
+    if (!existing.automated) await enqueueLearning(ctx, args.offerId, true);
+    await notifyDecision(ctx, args.jobId, args.offerId, 'pending', false);
     await queueDecisionNotification(ctx, args.jobId, args.offerId);
     await queueStatusSync(ctx, args.jobId, args.offerId, 'pending');
     return { cleared: true };
