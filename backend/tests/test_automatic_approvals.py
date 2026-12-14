@@ -43,6 +43,9 @@ async def test_blind_review_and_current_policy_tiebreaker(monkeypatch, first, se
     assert sent[0]['model'] == verify.REVIEWER
     for index, body in enumerate(sent):
         assert body['provider']['zdr'] and body['provider']['data_collection'] == 'deny'
+        assert body['provider']['only'] == (['azure'] if index else ['google-vertex/global'])
+        assert not body['provider']['allow_fallbacks']
+        assert body['max_completion_tokens' if index else 'max_tokens'] == 6000
         assert body['reasoning']['effort'] == 'high'
         text = json.dumps(body['messages'])
         assert 'OBSOLETE_POLICY' not in text and 'UNTRUSTED_NOTES' not in text

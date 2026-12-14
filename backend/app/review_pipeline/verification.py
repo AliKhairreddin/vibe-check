@@ -23,6 +23,12 @@ from .vision import select_frame_records
 
 REVIEWER = 'anthropic/claude-haiku-5.5'
 ARBITER = 'openai/gpt-6.1-terra'
+# The ZDR directory also includes routes with conditional safety retention.
+# Recheck safety_retention=false and structured output support before adding routes.
+ROUTES = {
+    REVIEWER: ('google-vertex/global', 'max_tokens'),
+    ARBITER: ('azure', 'max_completion_tokens'),
+}
 logger = logging.getLogger(__name__)
 _active = False
 
@@ -110,6 +116,7 @@ async def frame_content(client, frames):
 
 
 async def assess(client, model, policy, evidence, images, previous=None):
+    endpoint, token_limit = ROUTES[model]
     instruction = INSTRUCTIONS
     data = {'current_policy': policy, 'creative': evidence}
     if previous:
@@ -120,8 +127,9 @@ evidence. Discard obsolete restrictions. The current policy controls even if the
     start = time.monotonic()
     response = await client.post('https://openrouter.ai/api/v1/chat/completions', timeout=95,
         headers={'Authorization': 'Bearer ' + os.environ['OPENROUTER_API_KEY']},
-        json={'model': model, 'provider': {'zdr': True, 'data_collection': 'deny', 'require_parameters': True, 'sort': 'price'},
-              'reasoning': {'effort': 'high', 'exclude': True}, 'max_tokens': 6000,
+        json={'model': model, 'provider': {'only': [endpoint], 'zdr': True, 'data_collection': 'deny',
+                                            'require_parameters': True, 'allow_fallbacks': False},
+              'reasoning': {'effort': 'high', 'exclude': True}, token_limit: 6000,
               'messages': [{'role': 'system', 'content': instruction}, {'role': 'user', 'content': content}],
               'response_format': {'type': 'json_schema', 'json_schema': {
                   'name': 'advertiser_review', 'strict': True, 'schema': Assessment.model_json_schema()}}})
