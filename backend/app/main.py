@@ -15,6 +15,7 @@ from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from . import workspaces, platform_monitoring, release_emails, partner_approvals
+from .review_pipeline.limits import MAX_BATCH_ITEMS, MAX_BATCHES_PER_LOOKUP
 from .review_pipeline.models import (
     BatchReviewContext,
     BatchFailure,
@@ -63,6 +64,7 @@ from .review_pipeline.storage import (
     delete_review,
     disable_offer_profile,
     get_batch,
+    get_batch_progress,
     get_batches,
     get_report as get_stored_report,
     get_offer_profile_revision,
@@ -97,7 +99,6 @@ from .review_pipeline.ocr import initialize_ocr, shutdown_ocr, ocr_state
 from .review_pipeline.verticals import classify_review_vertical, VERTICAL_ID_PATTERN
 from .review_pipeline.drive import (
     FOLDER_MIME_TYPE,
-    MAX_DRIVE_SELECTION_FILES,
     DriveLookupError,
     configured_drive_options,
     get_google_drive_client,
@@ -191,7 +192,6 @@ OBSERVATION_DATE_PATTERN = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 OFFER_ID_PATTERN = re.compile(r'^[a-z0-9](?:[a-z0-9_-]{0,78}[a-z0-9])?$')
 PARTNER_ID_PATTERN = re.compile(r'^partner_[0-9a-f]{32}$')
 API_KEY_ID_PATTERN = re.compile(r'^key_[0-9a-f]{32}$')
-MAX_BATCH_ITEMS = 100
 MAX_LIVE_SCAN_GROUPS = 500
 MAX_LIVE_SCAN_NAMES = 100
 ADMIN_PASSWORD_HEADER = 'x-admin-password'
@@ -1981,7 +1981,7 @@ async def partner_job_offers(request:Request):
 @app.post('/api/v1/jobs', status_code=202, response_model=ApiBatchJobResponse|ApiSimpleJobResponse,
           responses={409:{'description':'Idempotency conflict or no eligible offer'},429:{'description':'Batch exceeds account admission quota; no assets accepted'}})
 async def partner_create_job(payload:ApiJobInput|ApiBatchJobInput,request:Request):
-    """Submit one creative, or atomically queue 1–100 creatives for a single offer.
+    """Submit one creative, or atomically queue 1–300 creatives for a single offer.
 
     Batch requests require offer_name and return before media downloading. Use
     Idempotency-Key to replay a submission; changed batch payloads return 409.
@@ -2656,7 +2656,7 @@ async def partner_job_status(job_id:str,request:Request):
 
 @app.post('/api/v1/assets/status-colors',response_model=ApiStatusColorsResponse)
 async def partner_asset_colors(payload:ApiStatusColorsInput|list[str],request:Request):
-    """Read compact colors for one asset or up to 100. Unfinished/unknown assets have color=null."""
+    """Read compact colors for one asset or up to 300. Unfinished/unknown assets have color=null."""
     principal=await require_api_principal(request,'reviews:read')
     if isinstance(payload,list):
         try:
@@ -3405,7 +3405,7 @@ def browse_drive(folder_id:str|None=None, drive_id:str='default'):
             web_view_link=current.web_view_link,
         ),
         items=items,
-        max_selection=MAX_DRIVE_SELECTION_FILES,
+        max_selection=MAX_BATCH_ITEMS,
     )
 
 
@@ -3426,7 +3426,7 @@ def resolve_drive_selection(payload:ResolveDriveSelection):
         raise HTTPException(400, 'The selection contains no supported creatives within the upload limit.')
     return DriveSelectionResult(
         files=[drive_creative_model(file) for file in files],
-        max_selection=MAX_DRIVE_SELECTION_FILES,
+        max_selection=MAX_BATCH_ITEMS,
     )
 
 
@@ -3669,8 +3669,8 @@ def review_batches(batch_ids:str=''):
         for batch_id in batch_ids.split(',')
         if batch_id.strip()
     ))
-    if len(normalized) > MAX_BATCH_ITEMS:
-        raise HTTPException(400, f'Load no more than {MAX_BATCH_ITEMS} batches at once.')
+    if len(normalized) > MAX_BATCHES_PER_LOOKUP:
+        raise HTTPException(400, f'Load no more than {MAX_BATCHES_PER_LOOKUP} batches at once.')
     if any(not BATCH_ID_PATTERN.fullmatch(batch_id) for batch_id in normalized):
         raise HTTPException(400, 'Invalid batch id')
     return get_batches(normalized)
@@ -3681,6 +3681,16 @@ def review_batch(batch_id:str):
         raise HTTPException(404, 'Review batch not found')
     try:
         return get_batch(batch_id)
+    except FileNotFoundError:
+        raise HTTPException(404, 'Review batch not found') from None
+
+
+@app.get('/api/batches/{batch_id}/progress', response_model=list[JobRecord], response_model_exclude_unset=True)
+def review_batch_progress(batch_id: str):
+    if not BATCH_ID_PATTERN.fullmatch(batch_id):
+        raise HTTPException(404, 'Review batch not found')
+    try:
+        return get_batch_progress(batch_id)
     except FileNotFoundError:
         raise HTTPException(404, 'Review batch not found') from None
 

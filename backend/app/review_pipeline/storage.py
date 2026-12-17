@@ -20,6 +20,7 @@ import httpx
 # attempts carry a fencing token so an expired worker cannot publish a result.
 api_job_lease: ContextVar[str | None] = ContextVar('api_job_lease', default=None)
 
+from .limits import MAX_BATCH_ITEMS, MAX_BATCHES_PER_LOOKUP
 from .models import (
     BatchReviewContext,
     CreateBatchItem,
@@ -58,6 +59,9 @@ RESULT_STATUSES = {'green','yellow','red'}
 TRANSIENT_CONVEX_HTTP_CODES = {408, 409, 425, 429}
 CONVEX_CALL_ATTEMPTS = 4
 CONVEX_RETRY_BASE_SECONDS = 0.2
+# Completions from different containers contend on the same batch document.
+# Allow a burst to drain without repeating media processing or AI review.
+BATCH_COMPLETION_ATTEMPTS = 12
 _convex_client: httpx.Client | None = None
 _convex_client_lock = threading.Lock()
 
@@ -239,7 +243,8 @@ def _convex_call_with_retry(kind:str, path:str, args:dict[str, Any])->Any:
     idempotent, so retrying the whole call keeps infrastructure contention from
     being misclassified as a failed creative.
     """
-    for attempt in range(1, CONVEX_CALL_ATTEMPTS + 1):
+    attempts = BATCH_COMPLETION_ATTEMPTS if path == 'batches:finishItem' else CONVEX_CALL_ATTEMPTS
+    for attempt in range(1, attempts + 1):
         try:
             return _convex_call(kind, path, args)
         except urllib.error.HTTPError as exc:
@@ -247,12 +252,12 @@ def _convex_call_with_retry(kind:str, path:str, args:dict[str, Any])->Any:
                 exc.code in TRANSIENT_CONVEX_HTTP_CODES
                 or exc.code >= 500
             )
-            if not transient or attempt == CONVEX_CALL_ATTEMPTS:
+            if not transient or attempt == attempts:
                 raise
         except (urllib.error.URLError, TimeoutError, ConvexContentionError):
-            if attempt == CONVEX_CALL_ATTEMPTS:
+            if attempt == attempts:
                 raise
-        delay=CONVEX_RETRY_BASE_SECONDS * (2 ** (attempt - 1))
+        delay=min(5.0, CONVEX_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))
         time.sleep(delay + random.uniform(0, delay))
     raise RuntimeError('Convex retry loop exited unexpectedly.')
 
@@ -326,7 +331,9 @@ def set_status(job_id:str, status:JobStatus, progress:int, message:str='', file_
     if automation_run_id:
         review_args['automationRunId'] = automation_run_id
     _convex_call_with_retry('mutation', 'reviews:upsertStatus', review_args)
-    if rec.batch_id and rec.batch_item_id:
+    # Convex hydrates batch progress from these review rows. Fetching the entire
+    # batch (including every job's client decisions) per progress event is quadratic.
+    if rec.batch_id and rec.batch_item_id and not convex_enabled():
         _update_local_batch_item(
             rec.batch_id,
             rec.batch_item_id,
@@ -424,7 +431,7 @@ def get_report(job_id:str)->dict[str, Any]|None:
 
 
 def get_batch_offer_summaries(job_ids:list[str])->dict[str, dict[str, Any]]:
-    unique_job_ids=list(dict.fromkeys(job_id for job_id in job_ids if job_id))[:100]
+    unique_job_ids=list(dict.fromkeys(job_id for job_id in job_ids if job_id))[:MAX_BATCH_ITEMS]
     if not unique_job_ids:
         return {}
     remote=_convex_call(
@@ -547,8 +554,21 @@ def get_batch(batch_id:str)->ReviewBatch:
         raise FileNotFoundError(batch_id)
     return _local_batch_with_decisions(ReviewBatch.model_validate(read_json(path)))
 
+def get_batch_progress(batch_id: str) -> list[JobRecord]:
+    if convex_enabled():
+        rows = _convex_call('query', 'reviews:getBatchProgress', {'batchId': batch_id})
+        return [JobRecord.model_validate(row) for row in rows]
+    records = []
+    for item in get_batch(batch_id).items:
+        if item.job_id:
+            try:
+                records.append(get_status(item.job_id))
+            except FileNotFoundError:
+                continue
+    return records
+
 def get_batches(batch_ids:list[str])->list[ReviewBatch]:
-    unique_batch_ids=list(dict.fromkeys(batch_id for batch_id in batch_ids if batch_id))[:100]
+    unique_batch_ids=list(dict.fromkeys(batch_id for batch_id in batch_ids if batch_id))[:MAX_BATCHES_PER_LOOKUP]
     if not unique_batch_ids:
         return []
     remote=_convex_call('query', 'batches:getBatches', {'batchIds':unique_batch_ids})
@@ -664,30 +684,29 @@ def claim_batch_item_retry(batch_id:str, item_id:str, job_id:str)->bool:
         return True
     raise KeyError(item_id)
 
-def finish_batch_item(batch_id:str, item_id:str, *, status:str, job_id:str|None=None, result:str|None=None, offer_outcomes:list[OfferOutcome]|None=None, message:str='')->tuple[ReviewBatch,bool]:
+def finish_batch_item(
+    batch_id: str, item_id: str, *, status: str, job_id: str | None = None,
+    result: str | None = None, offer_outcomes: list[OfferOutcome] | None = None,
+    message: str = '', only_when_ready: bool = False,
+) -> tuple[ReviewBatch | None, bool]:
     normalized_result=_normalize_result_status(result)
-    local,local_should_notify=_update_local_batch_item(
-        batch_id,
-        item_id,
-        status=status,
-        job_id=job_id,
-        result=normalized_result,
-        offer_outcomes=offer_outcomes,
-        message=message,
-        claim_notification=True,
-    )
+    # Only legacy result-only callbacks need the original offer snapshot.
+    if not convex_enabled() or (normalized_result and offer_outcomes is None):
+        local,local_should_notify=_update_local_batch_item(
+            batch_id, item_id, status=status, job_id=job_id, result=normalized_result,
+            offer_outcomes=offer_outcomes, message=message, claim_notification=True,
+        )
+        if not convex_enabled():
+            return local,local_should_notify
+        offer_outcomes=next(item.offer_outcomes for item in local.items if item.item_id == item_id)
     args={'batchId':batch_id,'itemId':item_id,'status':status,'message':message}
+    if only_when_ready:
+        args['onlyWhenReady'] = True
     if job_id:
         args['jobId']=job_id
     if normalized_result:
         args['result']=normalized_result
-    local_item=next(item for item in local.items if item.item_id == item_id)
-    resolved_outcomes=(
-        offer_outcomes
-        if offer_outcomes is not None
-        else local_item.offer_outcomes if normalized_result else None
-    )
-    if resolved_outcomes is not None:
+    if offer_outcomes is not None:
         args['offerOutcomes']=[
             {
                 'offerId':outcome.offer_id,
@@ -699,11 +718,11 @@ def finish_batch_item(batch_id:str, item_id:str, *, status:str, job_id:str|None=
                 **({'withOverride':True} if outcome.with_override else {}),
                 'message':outcome.message,
             }
-            for outcome in resolved_outcomes
+            for outcome in offer_outcomes
         ]
     remote=_convex_call_with_retry('mutation', 'batches:finishItem', args)
-    if remote is None:
-        return local,local_should_notify
+    if only_when_ready and remote['batch'] is None and not remote['shouldNotify']:
+        return None, False
     return ReviewBatch.model_validate(remote['batch']),bool(remote['shouldNotify'])
 
 def mark_batch_notification(

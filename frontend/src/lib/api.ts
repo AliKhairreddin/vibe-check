@@ -1068,6 +1068,11 @@ export async function getBatch(id: string): Promise<ReviewBatch> {
   return requestJson<ReviewBatch>(`/api/batches/${id}`);
 }
 
+export async function getBatchProgress(id: string): Promise<Record<string, Status>> {
+  const rows = await requestJson<Status[]>(`/api/batches/${encodeURIComponent(id)}/progress`);
+  return Object.fromEntries(rows.map(row => [row.job_id, row]));
+}
+
 export async function retryDriveBatchItem(
   batchId: string,
   itemId: string

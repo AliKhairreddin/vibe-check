@@ -15,10 +15,11 @@ import httpx
 from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2 import service_account
 
+from .limits import MAX_BATCH_ITEMS
+
 DRIVE_API_BASE_URL = 'https://www.googleapis.com/drive/v3'
 DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly'
 FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder'
-MAX_DRIVE_SELECTION_FILES = 100
 MAX_DRIVE_SELECTION_FOLDERS = 1000
 DEFAULT_DRIVE_ID = 'default'
 
@@ -290,9 +291,9 @@ class GoogleDriveClient:
             ):
                 return
             resolved_files[file.file_id] = file
-            if len(resolved_files) > MAX_DRIVE_SELECTION_FILES:
+            if len(resolved_files) > MAX_BATCH_ITEMS:
                 raise DriveLookupError(
-                    f'A Drive selection can contain at most {MAX_DRIVE_SELECTION_FILES} creatives.'
+                    f'A Drive selection can contain at most {MAX_BATCH_ITEMS} creatives.'
                 )
 
         for file_id in file_ids:

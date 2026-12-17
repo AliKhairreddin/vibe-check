@@ -192,9 +192,9 @@ The server-to-server Partner API is rooted at `https://api.adchecked.com/api/v1`
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /api/v1/offers` | Discover entitled offer IDs and exact names |
-| `POST /api/v1/jobs` | Atomically queue 1–100 creatives with `offer_name`, or submit a legacy single creative |
+| `POST /api/v1/jobs` | Atomically queue 1–300 creatives with `offer_name`, or submit a legacy single creative |
 | `GET /api/v1/jobs/{job_id}` | Read `queued/processing/completed/failed` status, batch counts, and asset cards |
-| `POST /api/v1/assets/status-colors` | Refresh up to 100 asset colors without loading full reports |
+| `POST /api/v1/assets/status-colors` | Refresh up to 300 asset colors without loading full reports |
 | `GET /api/v1/jobs/{asset_id}/result` | Read owned asset analysis, transcript, and issue breakdown; legacy review job IDs remain supported |
 | `GET /api/v1/assets/{asset_id}/result` | Unambiguous asset details; optional `review_id` pins an exact submission |
 | `POST /api/v1/reviews` | Submit a creative or ad copy with an optional offer selection |

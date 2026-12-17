@@ -40,7 +40,7 @@ month boundaries. Legacy/internal imports are excluded from paid review usage.
 ## Sharing
 
 Admin, advertiser, and publisher review screens can create public links for one
-or up to 100 completed creatives. The UI creates links valid for 30 days. The API
+or up to 300 completed creatives. The UI creates links valid for 30 days. The API
 also supports 7 or 90 days. Links contain random 256-bit tokens; Convex stores only
 their hashes. Anyone with a link can read the selected offer’s result, evidence,
 media, and advertiser feedback without logging in. Public viewers cannot edit.

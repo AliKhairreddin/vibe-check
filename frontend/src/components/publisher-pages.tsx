@@ -1,3 +1,4 @@
+import { MAX_BATCH_ITEMS } from '../../../shared/reviewLimits';
 import { BillingPanel } from './billing-panel';
 import { isDemo } from '@/lib/demo';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -64,7 +65,7 @@ export function PublisherUploadsPage() {
     if (!verticals.data?.some(row => row.verticalId === vertical)) { setError('Choose an active vertical for these creatives.'); return; }
     shared.set('vertical', vertical);
     if (!files.length && !String(shared.get('ad_copy') ?? '').trim()) { setError('Choose a file or enter ad copy.'); return; }
-    if (files.length > 100) { setError('Upload up to 100 creatives at a time.'); return; }
+    if (files.length > MAX_BATCH_ITEMS) { setError(`Upload up to ${MAX_BATCH_ITEMS} creatives at a time.`); return; }
     if (files.some(file => file.size > 400 * 1024 * 1024)) { setError('Each file must be 400 MB or smaller.'); return; }
     setBusy(true); setError('');
     let completed = 0;
@@ -92,7 +93,7 @@ export function PublisherUploadsPage() {
   const advertiser = session.portals.find(p => p.client_id === clientId)?.display_name;
   if (session.role !== 'publisher') return <ClientPortalFrame><p>Uploads are available inside publisher workspaces.</p></ClientPortalFrame>;
   return <ClientPortalFrame><div className="mx-auto grid max-w-6xl gap-6"><div><p className="text-sm text-muted-foreground">{advertiser} / {session.publisher_name}</p><h1 className="mt-1 text-3xl font-semibold tracking-tight">Uploads &amp; progress</h1><p className="mt-2 text-sm text-muted-foreground">Upload creatives, track their checks, and see feedback from {advertiser}.</p></div>
-    <Card><CardHeader><CardTitle>Upload for review</CardTitle><CardDescription>{advertiser}’s guidelines for your selected vertical are applied automatically.</CardDescription></CardHeader><CardContent><form className="grid gap-5" onSubmit={event => void submit(event)}><fieldset disabled={busy} className="grid gap-5"><div className="rounded-xl border border-dashed bg-muted/20 p-6"><Label htmlFor="publisher-files" className="mb-3 flex items-center gap-2"><Upload className="size-4" />Creative files</Label><Input id="publisher-files" name="creative" type="file" multiple accept="video/*,image/jpeg,image/png,image/webp" onChange={event => setFiles(Array.from(event.target.files ?? []))} /><p className="mt-3 text-xs text-muted-foreground">Images and video · Up to 400 MB per file · Up to 100 files per submission</p>{files.length ? <p className="mt-3 break-words text-sm">{files.map(file => file.name).join(', ')}</p> : null}</div><div className="grid gap-2"><Label htmlFor="publisher-copy">Ad copy</Label><Textarea id="publisher-copy" name="ad_copy" maxLength={50000} rows={4} placeholder="Paste the copy accompanying these creatives, or submit copy on its own." /></div><div className="grid gap-2"><Label htmlFor="publisher-vertical">Creative vertical</Label><Select
+    <Card><CardHeader><CardTitle>Upload for review</CardTitle><CardDescription>{advertiser}’s guidelines for your selected vertical are applied automatically.</CardDescription></CardHeader><CardContent><form className="grid gap-5" onSubmit={event => void submit(event)}><fieldset disabled={busy} className="grid gap-5"><div className="rounded-xl border border-dashed bg-muted/20 p-6"><Label htmlFor="publisher-files" className="mb-3 flex items-center gap-2"><Upload className="size-4" />Creative files</Label><Input id="publisher-files" name="creative" type="file" multiple accept="video/*,image/jpeg,image/png,image/webp" onChange={event => setFiles(Array.from(event.target.files ?? []))} /><p className="mt-3 text-xs text-muted-foreground">Images and video · Up to 400 MB per file · Up to {MAX_BATCH_ITEMS} files per submission</p>{files.length ? <p className="mt-3 break-words text-sm">{files.map(file => file.name).join(', ')}</p> : null}</div><div className="grid gap-2"><Label htmlFor="publisher-copy">Ad copy</Label><Textarea id="publisher-copy" name="ad_copy" maxLength={50000} rows={4} placeholder="Paste the copy accompanying these creatives, or submit copy on its own." /></div><div className="grid gap-2"><Label htmlFor="publisher-vertical">Creative vertical</Label><Select
       id="publisher-vertical"
       name="vertical"
       className="h-10"

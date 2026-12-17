@@ -107,7 +107,7 @@ const groups: EndpointGroup[] = [
   {
     id: 'simple-jobs',
     title: 'Batch jobs & asset cards',
-    description: 'Submit up to 100 creatives for one offer, poll batch progress, refresh card colors, and open asset details.',
+    description: 'Submit up to 300 creatives for one offer, poll batch progress, refresh card colors, and open asset details.',
     icon: Play,
   },
   {
@@ -266,13 +266,13 @@ const endpoints: Endpoint[] = [
   },
   {
     id: 'create-batch-job', group: 'simple-jobs', method: 'POST', path: '/api/v1/jobs',
-    title: 'Submit a batch', description: 'Atomically queue 1–100 creatives for one offer. Returns before downloads. Retry the same payload with the same Idempotency-Key.',
+    title: 'Submit a batch', description: 'Atomically queue 1–300 creatives for one offer. Returns before downloads. Retry the same payload with the same Idempotency-Key.',
     scope: 'reviews:create', bodyEncoding: 'json',
     fields: [
       { name: 'offer_name', label: 'Offer name or ID', location: 'json', required: true, placeholder: 'acp' },
       { name: 'creatives', label: 'Creatives (JSON array)', location: 'json', kind: 'textarea', jsonValue: true, required: true,
         defaultValue: '[{"asset_id":"asset_12345","creative_name":"Monday Creative","media_url":"https://cdn.example.com/creative.mp4"}]',
-        description: 'Up to 100 objects; asset_id must be unique within this batch. Media URLs must remain downloadable until processing finishes.' },
+        description: 'Up to 300 objects; asset_id must be unique within this batch. Media URLs must remain downloadable until processing finishes.' },
       { name: 'Idempotency-Key', label: 'Idempotency key', location: 'header', placeholder: 'lemmonmaxx-batch-001' },
     ],
   },

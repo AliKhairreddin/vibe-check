@@ -35,7 +35,7 @@ const endpoints: Array<{
   title: string;
 }> = [
   {
-    description: 'Send offer_name and 1–100 creatives with asset_id, creative_name, and media_url. The batch is saved before downloading begins.',
+    description: 'Send offer_name and 1–300 creatives with asset_id, creative_name, and media_url. The batch is saved before downloading begins.',
     method: 'POST',
     path: '/jobs',
     scope: 'reviews:create',
@@ -49,7 +49,7 @@ const endpoints: Array<{
     title: '2. Get job status',
   },
   {
-    description: 'Refresh up to 100 card colors without loading reports. Pending, failed, or unknown assets have color=null.',
+    description: 'Refresh up to 300 card colors without loading reports. Pending, failed, or unknown assets have color=null.',
     method: 'POST',
     path: '/assets/status-colors',
     scope: 'reviews:read',
@@ -253,7 +253,7 @@ export function ApiDocsPage({ embedded = false }: { embedded?: boolean }) {
 
       <section className="grid gap-4 lg:grid-cols-3">
         {[
-          [Fingerprint, '1. Accept', 'Submit up to 100 creatives for one offer. AdChecked saves the batch and returns job_id before downloading media.'],
+          [Fingerprint, '1. Accept', 'Submit up to 300 creatives for one offer. AdChecked saves the batch and returns job_id before downloading media.'],
           [ScanSearch, '2. Process', 'Poll by job_id and receive only queued, processing, completed, or failed while the full pipeline runs.'],
           [ArrowRight, '3. Retrieve', 'Refresh lightweight card colors and fetch a completed asset’s full analysis and transcript when its detail view opens.'],
         ].map(([Icon, title, description]) => {
@@ -339,7 +339,7 @@ export function ApiDocsPage({ embedded = false }: { embedded?: boolean }) {
         </div>
         <p className="text-sm leading-6 text-muted-foreground">
           Get valid IDs and exact names from <code>GET /offers</code>. Each batch uses a frozen snapshot of that offer’s policies.
-          Duplicate asset IDs, unknown fields, or more than 100 creatives are rejected before acceptance.
+          Duplicate asset IDs, unknown fields, or more than 300 creatives are rejected before acceptance.
           Reuse the same Idempotency-Key and payload to retry; a changed payload returns 409. Account quotas apply per creative to the whole batch.
         </p>
         <CodeBlock code={`curl -X POST '${baseUrl}/assets/status-colors' -H 'Authorization: Bearer YOUR_API_KEY' -H 'Content-Type: application/json' --data '{"asset_ids":["asset_12345"],"offer_name":"acp"}'`} />

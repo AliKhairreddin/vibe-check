@@ -1,3 +1,4 @@
+import { MAX_BATCH_ITEMS } from "../shared/reviewLimits.ts";
 import { enqueueCheck, publicCheck, checkFor } from './approvalState.ts';
 import { ConvexError, v } from "convex/values";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
@@ -21,11 +22,20 @@ function authorize(args: Scope) {
   if (Boolean(args.publisherId) !== Boolean(args.clientId)) throw new Error("Invalid publisher scope");
 }
 
+// Replaced attempts still share the batch ID. Count active rows only, and
+// never release a partial selection if the history exceeds the hydration bound.
+export async function batchReleaseReviews(ctx: QueryCtx, batchId: string) {
+  const rows = await ctx.db.query("reviews").withIndex("by_batch_id", q => q.eq("batchId", batchId)).take(1001);
+  if (rows.length > 1000) return null;
+  const reviews = rows.filter(review => review.deletedAt === undefined && review.status !== "failed");
+  return reviews.length > MAX_BATCH_ITEMS ? null : reviews;
+}
+
 async function selection(ctx: QueryCtx, args: Scope & Target) {
   authorize(args);
   if (Boolean(args.batchId) === Boolean(args.jobIds?.length)) throw new Error("Select creatives or a batch");
   const ids = [...new Set(args.jobIds ?? [])];
-  if (ids.length > 100) throw new Error("Select up to 100 creatives");
+  if (ids.length > MAX_BATCH_ITEMS) throw new Error(`Select up to ${MAX_BATCH_ITEMS} creatives`);
   let reviews: Doc<"reviews">[];
   if (args.batchId) {
     const batch = await ctx.db.query("reviewBatches").withIndex("by_batch_id", q => q.eq("batchId", args.batchId!)).unique();
@@ -33,14 +43,15 @@ async function selection(ctx: QueryCtx, args: Scope & Target) {
     if (batch.items.length < batch.expectedCount || batch.items.some(item => !["complete", "failed", "upload_failed"].includes(item.status))) {
       throw new Error("Wait for the batch to finish processing before release");
     }
-    reviews = (await ctx.db.query("reviews").withIndex("by_batch_id", q => q.eq("batchId", args.batchId!)).take(101))
-      .filter(review => review.deletedAt === undefined && review.status !== "failed");
+    const rows = await batchReleaseReviews(ctx, args.batchId);
+    if (!rows) throw new ConvexError("Batch unavailable");
+    reviews = rows;
   } else {
     const rows = await Promise.all(ids.map(jobId => ctx.db.query("reviews").withIndex("by_job_id", q => q.eq("jobId", jobId)).unique()));
     if (rows.some(row => !row || row.deletedAt !== undefined)) throw new ConvexError("Creative unavailable");
     reviews = rows as Doc<"reviews">[];
   }
-  if (!reviews.length || reviews.length > 100) throw new Error("Select between 1 and 100 completed creatives");
+  if (!reviews.length || reviews.length > MAX_BATCH_ITEMS) throw new Error(`Select between 1 and ${MAX_BATCH_ITEMS} completed creatives`);
   for (const review of reviews) {
     if (review.status !== "complete" || !review.reportReady) throw new ConvexError("Only completed creatives can be released");
     if (args.publisherId) {

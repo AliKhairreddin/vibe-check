@@ -118,18 +118,18 @@ def test_convex_retries_only_system_contention_envelopes(convex_transport, monke
 
     def respond(request):
         calls.append(json.loads(request.content))
-        if recover and len(calls) == 2:
+        if recover and len(calls) == 6:
             return httpx.Response(200, json={'status': 'success', 'value': {'saved': True}})
         return httpx.Response(200, json={'status': 'error', 'errorMessage': message})
 
     monkeypatch.setattr(storage, '_convex_client', httpx.Client(transport=httpx.MockTransport(respond)))
     if recover:
         assert storage._convex_call_with_retry('mutation', 'batches:finishItem', {'itemId': 'item'}) == {'saved': True}
-        assert len(calls) == 2
+        assert len(calls) == 6
     else:
         with pytest.raises(storage.ConvexContentionError):
             storage._convex_call_with_retry('mutation', 'batches:finishItem', {'itemId': 'item'})
-        assert len(calls) == storage.CONVEX_CALL_ATTEMPTS
+        assert len(calls) == storage.BATCH_COMPLETION_ATTEMPTS
     assert all(call == calls[0] for call in calls)
 
 

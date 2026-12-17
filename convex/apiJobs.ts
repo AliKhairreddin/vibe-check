@@ -1,3 +1,4 @@
+import { MAX_BATCH_ITEMS } from "../shared/reviewLimits.ts";
 import { v } from "convex/values";
 import { mutation, query, type QueryCtx } from "./_generated/server.js";
 import type { Doc } from "./_generated/dataModel";
@@ -13,7 +14,7 @@ function requireSecret(secret: string) {
 
 async function batchResponse(ctx: QueryCtx, batch: Doc<"apiJobBatches">) {
   const links = await ctx.db.query("apiReviewLinks")
-    .withIndex("by_batch_id_and_batch_position", q => q.eq("batchId", batch.batchId)).take(101);
+    .withIndex("by_batch_id_and_batch_position", q => q.eq("batchId", batch.batchId)).take(batch.total);
   const assets = links.map(assetCard);
   const counts = { queued: 0, processing: 0, completed: 0, failed: 0 };
   for (const asset of assets) counts[asset.status] += 1;
@@ -38,7 +39,7 @@ export const submit = mutation({
   returns: v.any(),
   handler: async (ctx, args) => {
     requireSecret(args.secret);
-    if (!args.creatives.length || args.creatives.length > 100
+    if (!args.creatives.length || args.creatives.length > MAX_BATCH_ITEMS
       || new Set(args.creatives.map(c => c.assetId)).size !== args.creatives.length
       || new TextEncoder().encode(args.requestMeta).length > 650_000
       || !/^batch_[0-9a-f]{32}$/.test(args.batchId)) throw new Error("Invalid batch submission");
@@ -157,7 +158,7 @@ export const statusColors = query({
   returns: v.any(),
   handler: async (ctx, args) => {
     requireSecret(args.secret);
-    if (!args.assetIds.length || args.assetIds.length > 100) throw new Error("Provide between 1 and 100 asset IDs");
+    if (!args.assetIds.length || args.assetIds.length > MAX_BATCH_ITEMS) throw new Error(`Provide between 1 and ${MAX_BATCH_ITEMS} asset IDs`);
     return Promise.all(args.assetIds.map(async assetId => {
       const link = await findAsset(ctx, args.partnerId, assetId, args.offerId);
       if (!link || link.status === "deleted") return { asset_id: assetId, status: "not_found", color: null, review_id: null, job_id: null };

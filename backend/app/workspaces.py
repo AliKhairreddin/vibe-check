@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .review_pipeline import storage
+from .review_pipeline.limits import MAX_BATCH_ITEMS
 
 
 def call(function: str, args: dict, *, mutation: bool = False):
@@ -118,12 +119,12 @@ def preview_scope(request: Request, client_id: str) -> dict:
 
 
 class ReleaseSelectionInput(BaseModel):
-    job_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
+    job_ids: list[str] | None = Field(default=None, min_length=1, max_length=MAX_BATCH_ITEMS)
     batch_id: str | None = None
 
 
 class ReleaseInput(BaseModel):
-    job_ids: list[str] = Field(min_length=1, max_length=100)
+    job_ids: list[str] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
     offer_ids: list[str] = Field(min_length=1, max_length=20)
     confirmed: bool = False
 
@@ -134,7 +135,7 @@ def release_call(function: str, args: dict, *, mutation: bool = False):
     try:
         return storage._convex_call('mutation' if mutation else 'query', f'reviewReleases:{function}', args)
     except RuntimeError as exc:
-        for public in ('Creative unavailable', 'Batch unavailable', 'Select creatives or a batch', 'Select up to 100 creatives', 'Wait for the batch to finish processing before release', 'Select between 1 and 100 completed creatives', 'Only completed creatives can be released', 'Confirm the release before continuing', 'Choose offers that were evaluated for these creatives'):
+        for public in ('Creative unavailable', 'Batch unavailable', 'Select creatives or a batch', f'Select up to {MAX_BATCH_ITEMS} creatives', 'Wait for the batch to finish processing before release', f'Select between 1 and {MAX_BATCH_ITEMS} completed creatives', 'Only completed creatives can be released', 'Confirm the release before continuing', 'Choose offers that were evaluated for these creatives'):
             if public in str(exc):
                 raise HTTPException(409, public) from None
         raise HTTPException(503, 'Could not save the release. Please retry.') from None
@@ -189,7 +190,7 @@ class InviteInput(BaseModel):
 
 
 class ShareInput(BaseModel):
-    job_ids: list[str] = Field(min_length=1, max_length=100)
+    job_ids: list[str] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
     title: str = Field(default='Creative review', min_length=1, max_length=120)
     offer_id: str | None = None
     expires_in_days: Literal[7, 30, 90] = 30
@@ -517,7 +518,7 @@ def register(app):
                 raise
             detail = get_client_review_detail(client_id, config['offer_id'], item['jobId'])
             return public_client_review(detail['review']) if detail else None
-        # Shares contain at most 100 items. Resolve exact IDs in a small pool so
+        # Resolve exact IDs in a small pool so
         # old batches remain reachable without scanning the recent-review list.
         with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
             reviews = [review for review in pool.map(selected_review, items) if review is not None]

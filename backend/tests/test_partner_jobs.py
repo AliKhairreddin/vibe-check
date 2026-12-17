@@ -95,10 +95,10 @@ async def test_batch_freezes_only_requested_offer_and_returns_without_download(s
     monkeypatch.setattr(partner_jobs, 'submit_batch', submit)
     async with client() as http:
         response = await http.post('/api/v1/jobs', headers={'Idempotency-Key': 'one-batch'}, json={
-            'offer_name': '  KISSTERRA   Connect ', 'creatives': [creative(i) for i in range(100)],
+            'offer_name': '  KISSTERRA   Connect ', 'creatives': [creative(i) for i in range(300)],
         })
     assert response.status_code == 202, response.text
-    assert response.json()['total'] == 100
+    assert response.json()['total'] == 300
     assert captured['meta'].offer_ids == ['kissterra']
     assert [o.offer_id for o in captured['meta'].offer_outcomes] == ['kissterra']
     assert captured['key'] == 'one-batch'
@@ -108,7 +108,7 @@ async def test_batch_freezes_only_requested_offer_and_returns_without_download(s
 @pytest.mark.anyio
 @pytest.mark.parametrize('payload', [
     {'offer_name': 'acp', 'creatives': []},
-    {'offer_name': 'acp', 'creatives': [creative(i) for i in range(101)]},
+    {'offer_name': 'acp', 'creatives': [creative(i) for i in range(301)]},
     {'offer_name': 'acp', 'creatives': [creative(), creative()]},
     {'creatives': [creative()]},
     {'offer_name': ' ', 'creatives': [creative()]},
@@ -152,7 +152,7 @@ async def test_all_color_request_shapes_and_compact_response(setup_api, monkeypa
     assert response.headers['x-request-id']
 
 
-@pytest.mark.parametrize('body', [{}, {'asset_id': 'a', 'asset_ids': ['a']}, {'asset_ids': []}, {'asset_ids': ['a'] * 101}, {'asset_ids': ['a\nb']}, {'asset_ids': ['x' * 201]}])
+@pytest.mark.parametrize('body', [{}, {'asset_id': 'a', 'asset_ids': ['a']}, {'asset_ids': []}, {'asset_ids': ['a'] * 301}, {'asset_ids': ['a\nb']}, {'asset_ids': ['x' * 201]}])
 def test_invalid_color_requests_are_rejected(body):
     with pytest.raises(ValueError):
         ApiStatusColorsInput.model_validate(body)
@@ -208,7 +208,7 @@ async def test_unknown_batch_and_machine_readable_contract(setup_api, monkeypatc
     assert '/api/v1/assets/status-colors' in schema['paths']
     assert '/api/v1/assets/{asset_id}/result' in schema['paths']
     batch = schema['components']['schemas']['ApiBatchJobInput']
-    assert batch['properties']['creatives']['maxItems'] == 100
+    assert batch['properties']['creatives']['maxItems'] == 300
     assert batch['required'] == ['offer_name', 'creatives']
     assert 'ApiAssetResult' in schema['components']['schemas']
 

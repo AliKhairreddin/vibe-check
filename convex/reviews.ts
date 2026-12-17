@@ -1,3 +1,4 @@
+import { MAX_BATCH_ITEMS } from "../shared/reviewLimits.ts";
 import { interruptedReviews, observedInterruptedReview } from "./reviewRecovery.ts";
 import { resolveReviewSource } from "./reviewSources.ts";
 import { attributeInternalReview } from './publisherOwnership.ts';
@@ -870,6 +871,30 @@ export const getStatus = query({
   },
 });
 
+// One indexed read for the upload screen. Reports and advertiser decisions
+// are only needed when opening the results.
+export const getBatchProgress = query({
+  args: { secret: v.string(), batchId: v.string() },
+  returns: v.array(v.object({
+    job_id: v.string(), file_name: v.string(), status: v.string(), progress: v.number(),
+    message: v.string(), report_ready: v.boolean(), vertical: v.string(),
+    released_offer_ids: v.union(v.array(v.string()), v.null()),
+    released_at: v.union(v.number(), v.null()),
+  })),
+  handler: async (ctx, args) => {
+    requireSecret(args.secret);
+    // Include prior attempts as in hydrateBatchItems. Clients match exact job IDs.
+    const rows = await ctx.db.query("reviews")
+      .withIndex("by_batch_id", q => q.eq("batchId", args.batchId)).take(1000);
+    return rows.filter(row => row.deletedAt === undefined).map(row => ({
+      job_id: row.jobId, file_name: row.fileName, status: row.status, progress: row.progress,
+      message: row.message, report_ready: row.reportReady,
+      vertical: row.vertical ?? classifyReviewVertical(row.fileName),
+      released_offer_ids: row.releasedOfferIds ?? null, released_at: row.releasedAt ?? null,
+    }));
+  },
+});
+
 export const getReport = query({
   args: {
     secret: v.string(),
@@ -915,7 +940,7 @@ export const getReport = query({
 
 // Telegram batch notifications only need compact offer verdicts. Reading the
 // full report for every item can exceed both Convex read limits and the batch
-// notification lease, so hydrate up to 100 summaries from the small projection.
+// notification lease, so hydrate batch summaries from the small projection.
 export const getBatchOfferSummaries = query({
   args: {
     secret: v.string(),
@@ -923,7 +948,7 @@ export const getBatchOfferSummaries = query({
   },
   handler: async (ctx, args) => {
     requireSecret(args.secret);
-    const jobIds = [...new Set(args.jobIds)].slice(0, 100);
+    const jobIds = [...new Set(args.jobIds)].slice(0, MAX_BATCH_ITEMS);
     const summaries = [];
     for (const jobId of jobIds) {
       const rows = await ctx.db

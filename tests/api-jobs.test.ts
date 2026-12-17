@@ -69,18 +69,23 @@ function fixture() {
   return { ctx: { db }, tables, reads, args };
 }
 
-test('100 creatives are reserved once, ordered, and batch idempotency rejects changed payloads', async () => {
+test('300 creatives are reserved once, ordered, and batch idempotency rejects changed payloads', async () => {
   const { ctx, tables, args } = fixture();
-  const result = await invoke(submit, ctx, args(100));
-  assert.equal(result.total, 100);
+  const result = await invoke(submit, ctx, args(300));
+  assert.equal(result.total, 300);
   assert.equal(result.status, 'queued');
-  assert.equal(result.assets[99].asset_id, 'asset_99');
-  assert.equal(tables.apiMonthlyUsage[0].reviewsCreated, 100);
-  assert.equal(tables.reviews.length, 100);
-  await invoke(submit, ctx, { ...args(100), batchId: 'batch_' + 'b'.repeat(32) });
+  const assetIds = args(300).creatives.map(c => c.assetId);
+  assert.deepEqual(result.assets.map((a: any) => a.asset_id), assetIds);
+  assert.equal(result.counts.queued, 300);
+  const colors = await invoke(statusColors, ctx, { partnerId: 'p', assetIds });
+  assert.deepEqual(colors.map((a: any) => a.asset_id), assetIds);
+  await assert.rejects(invoke(statusColors, ctx, { partnerId: 'p', assetIds: [...assetIds, 'extra'] }));
+  assert.equal(tables.apiMonthlyUsage[0].reviewsCreated, 300);
+  assert.equal(tables.reviews.length, 300);
+  await invoke(submit, ctx, { ...args(300), batchId: 'batch_' + 'b'.repeat(32) });
   assert.equal(tables.apiJobBatches.length, 1);
-  assert.equal(tables.apiMonthlyUsage[0].reviewsCreated, 100);
-  await assert.rejects(invoke(submit, ctx, { ...args(100), requestHash: 'changed' }), /different batch/);
+  assert.equal(tables.apiMonthlyUsage[0].reviewsCreated, 300);
+  await assert.rejects(invoke(submit, ctx, { ...args(300), requestHash: 'changed' }), /different batch/);
 });
 
 test('dispatch counts only available durable jobs and avoids heartbeat reads when idle', async () => {
@@ -105,7 +110,7 @@ test('dispatch counts only available durable jobs and avoids heartbeat reads whe
 test('invalid batch, unauthorized offer, exhausted quota and expired credentials reserve nothing', async () => {
   for (const kind of ['empty', 'oversize', 'duplicates', 'offer', 'monthly', 'concurrent', 'key', 'expired', 'secret']) {
     const { ctx, tables, args } = fixture();
-    const input: any = args(kind === 'empty' ? 0 : kind === 'oversize' ? 101 : 2);
+    const input: any = args(kind === 'empty' ? 0 : kind === 'oversize' ? 301 : 2);
     if (kind === 'duplicates') input.creatives[1].assetId = input.creatives[0].assetId;
     if (kind === 'offer') input.offerId = 'another';
     if (kind === 'monthly') tables.apiPartners[0].monthlyReviewLimit = 1;

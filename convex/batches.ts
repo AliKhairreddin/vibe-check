@@ -1,3 +1,4 @@
+import { MAX_BATCH_ITEMS } from "../shared/reviewLimits.ts";
 import { mutation, query } from "./_generated/server.js";
 import { v } from "convex/values";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -553,6 +554,7 @@ export const createBatch = mutation({
   returns: publicBatchValidator,
   handler: async (ctx, args) => {
     requireSecret(args.secret);
+    if (args.items.length > MAX_BATCH_ITEMS) throw new Error(`A batch can contain at most ${MAX_BATCH_ITEMS} items`);
     const existing = await findBatch(ctx, args.batchId);
     if (existing) return publicBatch(existing);
     const now = Date.now();
@@ -847,6 +849,7 @@ export const claimItemRetry = mutation({
 export const finishItem = mutation({
   args: {
     secret: v.string(),
+    onlyWhenReady: v.optional(v.boolean()),
     batchId: v.string(),
     itemId: v.string(),
     jobId: v.optional(v.string()),
@@ -864,7 +867,7 @@ export const finishItem = mutation({
     result: v.optional(v.string()),
     status: v.union(v.literal('complete'), v.literal('failed'), v.literal('upload_failed')),
   },
-  returns: v.object({ batch: publicBatchValidator, shouldNotify: v.boolean() }),
+  returns: v.object({ batch: v.union(publicBatchValidator, v.null()), shouldNotify: v.boolean() }),
   handler: async (ctx, args) => {
     requireSecret(args.secret);
     const batch = await findBatch(ctx, args.batchId);
@@ -872,7 +875,7 @@ export const finishItem = mutation({
     const target = batch.items.find(item => item.itemId === args.itemId);
     if (!target) throw new Error("Batch item not found");
     if (!acceptsBatchStatus(target, args.jobId, args.status)) {
-      return { batch: publicBatch(batch), shouldNotify: false };
+      return { batch: args.onlyWhenReady ? null : publicBatch(batch), shouldNotify: false };
     }
     const itemChanged = target.jobId !== (args.jobId ?? target.jobId)
       || target.message !== args.message || target.status !== args.status
@@ -902,7 +905,7 @@ export const finishItem = mutation({
     );
     if (!itemChanged && !shouldNotify && !notificationExhausted
       && batch.notificationReady === notificationReady) {
-      return { batch: publicBatch(batch), shouldNotify: false };
+      return { batch: args.onlyWhenReady && !notificationReady ? null : publicBatch(batch), shouldNotify: false };
     }
     const notificationStatus = shouldNotify
       ? "claimed"
@@ -932,8 +935,10 @@ export const finishItem = mutation({
       notificationStatus,
       updatedAt,
     });
+    // Workers only need the full snapshot for the final PDF and notification.
+    // Avoid serializing hundreds of unrelated results on every completion.
     return {
-      batch: publicBatch({
+      batch: args.onlyWhenReady && !notificationReady ? null : publicBatch({
         ...batch,
         items,
         notificationClaimId,

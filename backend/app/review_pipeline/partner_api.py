@@ -20,6 +20,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import storage
+from .limits import MAX_BATCH_ITEMS
 from .models import ReviewVertical
 
 logger = logging.getLogger(__name__)
@@ -90,7 +91,7 @@ class ApiJobInput(ApiCreativeInput):
 class ApiBatchJobInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     offer_name: str = Field(min_length=1, max_length=200)
-    creatives: list[ApiCreativeInput] = Field(min_length=1, max_length=100)
+    creatives: list[ApiCreativeInput] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
 
     @model_validator(mode='after')
     def unique_assets(self):
@@ -104,7 +105,7 @@ class ApiBatchJobInput(BaseModel):
 class ApiStatusColorsInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     asset_id: str | None = Field(default=None, min_length=1, max_length=200)
-    asset_ids: list[str] | None = Field(default=None, min_length=1, max_length=100)
+    asset_ids: list[str] | None = Field(default=None, min_length=1, max_length=MAX_BATCH_ITEMS)
     offer_name: str | None = Field(default=None, min_length=1, max_length=200)
 
     @model_validator(mode='after')

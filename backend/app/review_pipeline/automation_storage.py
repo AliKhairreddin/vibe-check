@@ -5,6 +5,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .limits import MAX_BATCH_ITEMS
 from .models import ReviewAutomation, ReviewAutomationInput, ReviewBatch, ReviewRequestMeta
 from .storage import JOB_DATA_DIR, _convex_call, convex_enabled, now_ms, read_json, write_json
 
@@ -252,6 +253,8 @@ def claim_automation_files(
     run_id: str,
     files: list[dict[str, str]],
 ) -> list[dict[str, str]]:
+    if len(files) > MAX_BATCH_ITEMS:
+        raise ValueError(f'An automation can claim at most {MAX_BATCH_ITEMS} creatives per run.')
     remote = _convex_call('mutation', 'automations:claimFiles', {
         'automationId': automation_id,
         'runId': run_id,
@@ -298,7 +301,7 @@ def claim_automation_files(
             for claim in claims
         }
         newly_claimed = []
-        for file in files[:100]:
+        for file in files:
             key = (automation_id, file['file_id'], file.get('modified_time', ''))
             if key in claimed_keys:
                 continue

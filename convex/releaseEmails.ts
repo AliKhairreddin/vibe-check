@@ -1,5 +1,5 @@
 import { ConvexError, v } from 'convex/values';
-import { checkPartnerReview, partnerApprovalArgs } from './reviewReleases.ts';
+import { batchReleaseReviews, checkPartnerReview, partnerApprovalArgs } from './reviewReleases.ts';
 import { recordEmailDelivery } from './telegramMilestones.ts';
 import { mutation, query, type QueryCtx } from './_generated/server.js';
 import type { Doc } from './_generated/dataModel';
@@ -18,11 +18,10 @@ function authorize(args: Scope, offerId?: string) {
 async function releasedBatch(ctx: QueryCtx, scope: Scope, offerId: string, batchId: string) {
   const batch = await ctx.db.query('reviewBatches').withIndex('by_batch_id', q => q.eq('batchId', batchId)).unique();
   if (!batch || batch.items.length < batch.expectedCount || batch.items.some(item => !['complete', 'failed', 'upload_failed'].includes(item.status))) return null;
-  const rows = await ctx.db.query('reviews').withIndex('by_batch_id', q => q.eq('batchId', batchId)).take(101);
-  if (rows.length > 100) return null;
+  const rows = await batchReleaseReviews(ctx, batchId);
+  if (!rows) return null;
   const jobs: Doc<'reviews'>[] = [];
   for (const row of rows) {
-    if (row.deletedAt !== undefined || row.status === 'failed') continue;
     if (scope.publisherId) {
       const submission = await ctx.db.query('publisherSubmissions').withIndex('by_client_id_and_job_id', q => q.eq('clientId', scope.clientId!).eq('jobId', row.jobId)).unique();
       if (submission?.publisherId !== scope.publisherId) return null;

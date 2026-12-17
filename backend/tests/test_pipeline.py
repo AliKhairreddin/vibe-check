@@ -886,7 +886,7 @@ def test_drive_selection_rejects_outside_root_folder(monkeypatch):
     with pytest.raises(DriveLookupError, match='outside the configured Drive folder'):
         client.resolve_selection(folder_ids=['outside-folder'])
 
-def test_drive_selection_enforces_one_hundred_creative_limit(monkeypatch):
+def test_drive_selection_enforces_creative_limit(monkeypatch):
     client=object.__new__(GoogleDriveClient)
     client.root_folder_id='root-folder'
     root=DriveFile('root-folder','Root','application/vnd.google-apps.folder',(), 'https://drive.google.com/root')
@@ -898,12 +898,15 @@ def test_drive_selection_enforces_one_hundred_creative_limit(monkeypatch):
             ('root-folder',),
             f'https://drive.google.com/creative-{index}',
         )
-        for index in range(101)
+        for index in range(301)
     ]
     monkeypatch.setattr(client, 'get_file', lambda file_id: root)
     monkeypatch.setattr(client, '_list_direct_children', lambda folder_id: creatives)
 
-    with pytest.raises(DriveLookupError, match='at most 100 creatives'):
+    extra = creatives.pop()
+    assert client.resolve_selection(folder_ids=['root-folder']) == creatives
+    creatives.append(extra)
+    with pytest.raises(DriveLookupError, match='at most 300 creatives'):
         client.resolve_selection(folder_ids=['root-folder'])
 
 def test_drive_selection_counts_only_creatives_within_upload_limit(monkeypatch):
@@ -919,7 +922,7 @@ def test_drive_selection_counts_only_creatives_within_upload_limit(monkeypatch):
             f'https://drive.google.com/oversized-{index}',
             size=101,
         )
-        for index in range(101)
+        for index in range(301)
     ]
     eligible=DriveFile(
         'eligible',

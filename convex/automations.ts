@@ -1,3 +1,4 @@
+import { MAX_BATCH_ITEMS } from "../shared/reviewLimits.ts";
 import { failInterruptedBatchItems, type InterruptedBatchJob } from "./batches.ts";
 import { interruptedReviews } from "./reviewRecovery.ts";
 import { mutation, query } from "./_generated/server.js";
@@ -425,7 +426,8 @@ export const claimFiles = mutation({
       throw new Error("Automation run lease is no longer active");
     }
     const claimed = [];
-    for (const file of args.files.slice(0, 100)) {
+    if (args.files.length > MAX_BATCH_ITEMS) throw new Error("Too many automation files");
+    for (const file of args.files) {
       const existing = await ctx.db
         .query("automationFileClaims")
         .withIndex("by_automation_file_modified", (q) =>
@@ -484,7 +486,8 @@ export const attachBatchItems = mutation({
     ) {
       throw new Error("Automation run lease is no longer active");
     }
-    for (const item of args.items.slice(0, 100)) {
+    if (args.items.length > MAX_BATCH_ITEMS) throw new Error("Too many automation items");
+    for (const item of args.items) {
       const state = await ctx.db
         .query("automationJobStates")
         .withIndex("by_job_id", (q) => q.eq("jobId", item.jobId))
@@ -582,7 +585,8 @@ export const releaseFiles = mutation({
   handler: async (ctx, args) => {
     requireSecret(args.secret);
     let released = 0;
-    for (const file of args.files.slice(0, 100)) {
+    if (args.files.length > MAX_BATCH_ITEMS) throw new Error("Too many automation files");
+    for (const file of args.files) {
       const claim = await ctx.db
         .query("automationFileClaims")
         .withIndex("by_automation_file_modified", (q) =>

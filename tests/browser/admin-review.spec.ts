@@ -11,7 +11,7 @@ async function openAdmin(page: Page, path: string, role: 'owner' | 'employee' = 
   await page.route('**/api/admin/session', route => route.fulfill({ json: { authorized: true, role, username: 'fixture', can_manage_settings: role === 'owner' } }));
   await page.route('**/api/offers/catalog', route => route.fulfill({ json: { offers: [offer] } }));
   await page.route('**/api/drive/options', route => route.fulfill({ json: { default_drive_id: 'default', options: [] } }));
-  await page.route('**/api/drive/browse?*', route => route.fulfill({ json: { current_folder: { folder_id: 'root', name: 'Fixture' }, items: [], max_selection: 100 } }));
+  await page.route('**/api/drive/browse?*', route => route.fulfill({ json: { current_folder: { folder_id: 'root', name: 'Fixture' }, items: [], max_selection: 300 } }));
   await page.route('**/api/reviews/history?*', route => route.fulfill({ json: { reviews: [review], next_cursor: null, has_more: false } }));
   await page.route('**/api/reviews/sources', route => route.fulfill({ json: [] }));
   await page.goto(`${path}?surface=admin`);
@@ -23,7 +23,9 @@ for (const source of ['ad copy', 'uploaded files']) {
       ? ['First spring campaign', 'Second spring campaign'] : ['first.png', 'second.png'];
     let batchItems: Array<{ vertical: string }> = [];
     const submissions = new Map<string, string>();
-    await page.route('**/api/reviews/job-*', route => route.fulfill({ json: { ...review, status: 'queued' } }));
+    await page.route('**/api/batches/*/progress', route => route.fulfill({ json: items.map((file_name, index) => ({
+      ...review, file_name, job_id: `job-${index}`, status: 'queued', progress: 0, report_ready: false,
+    })) }));
     await page.route('**/api/batches', async route => {
       batchItems = route.request().postDataJSON().items;
       await route.fulfill({ json: {} });
@@ -37,7 +39,7 @@ for (const source of ['ad copy', 'uploaded files']) {
       const file = form.get('creative');
       const item = file instanceof File ? file.name : String(form.get('ad_copy'));
       submissions.set(item, String(form.get('vertical')));
-      await route.fulfill({ json: { ...review, job_id: `job-${items.indexOf(item)}`, status: 'queued' } });
+      await route.fulfill({ json: { ...review, job_id: `job-${items.indexOf(item)}`, status: 'queued', progress: 0, report_ready: false } });
     });
     await openAdmin(page, '/reviews/new');
     const vertical = page.getByRole('group', { name: 'Creative vertical' });

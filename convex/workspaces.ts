@@ -1,3 +1,4 @@
+import { MAX_BATCH_ITEMS } from '../shared/reviewLimits.ts';
 import { log } from './activity.ts';
 import { selectedVertical } from './verticals.ts';
 import { v } from 'convex/values';
@@ -166,7 +167,7 @@ export const createShare = mutation({
   args: { ...secret, shareId: v.string(), tokenHash: v.string(), ownerKey: v.string(), clientId: v.optional(v.string()), publisherId: v.optional(v.string()), title: v.string(), expiresAt: v.number(), items: v.array(v.object({ jobId: v.string(), offerId: v.string() })) },
   returns: v.null(), handler: async (ctx, args) => {
     authorize(args.secret);
-    if (!args.items.length || args.items.length > 100) throw new Error('Select between 1 and 100 creatives');
+    if (!args.items.length || args.items.length > MAX_BATCH_ITEMS) throw new Error(`Select between 1 and ${MAX_BATCH_ITEMS} creatives`);
     for (const item of args.items) {
       const review = await ctx.db.query('reviews').withIndex('by_job_id', q => q.eq('jobId', item.jobId)).unique();
       const stat = await ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id', q => q.eq('jobId', item.jobId).eq('offerId', item.offerId)).unique();

@@ -23,9 +23,9 @@ from .automation_storage import (
     mark_automation_run_retry_required,
     release_automation_files,
 )
+from .limits import MAX_BATCH_ITEMS
 from .drive import (
     FOLDER_MIME_TYPE,
-    MAX_DRIVE_SELECTION_FILES,
     MAX_DRIVE_SELECTION_FOLDERS,
     DriveFile,
     DriveLookupError,
@@ -144,9 +144,9 @@ def _matching_drive_files(
             ):
                 continue
             matches[file.file_id]=file
-            if len(matches) > MAX_DRIVE_SELECTION_FILES:
+            if len(matches) > MAX_BATCH_ITEMS:
                 raise DriveLookupError(
-                    f'An automation can match at most {MAX_DRIVE_SELECTION_FILES} creatives per run.'
+                    f'An automation can match at most {MAX_BATCH_ITEMS} creatives per run.'
                 )
     return list(matches.values())
 

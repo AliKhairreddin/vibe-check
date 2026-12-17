@@ -1,3 +1,4 @@
+import { MAX_BATCH_ITEMS } from '../../../shared/reviewLimits';
 import { ReviewMetric, DecisionLayerLine } from './review-metrics';
 import { PasswordInput } from '@/components/ui/password-input';
 import { CreativeDownloadButton } from './creative-download';
@@ -651,7 +652,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                   <span className="text-xs tabular-nums text-muted-foreground" role="status" aria-live="polite">{selectedReviewIds.length} selected</span>
                   {selectedReviewIds.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-2 max-sm:gap-1.5">
-                      {session.role === 'publisher' && selectedReviewIds.length <= 100 ? <ReleaseButton
+                      {session.role === 'publisher' && selectedReviewIds.length <= MAX_BATCH_ITEMS ? <ReleaseButton
                         jobIds={selectedReviewIds}
                         clientId={selectedPortal.client_id}
                         hasReleased={reviews.some(review => selectedReviewIds.includes(review.job_id) && review.released)}

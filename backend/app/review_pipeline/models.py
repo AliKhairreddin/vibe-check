@@ -4,6 +4,8 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .limits import MAX_BATCH_ITEMS
+
 ResultStatus = Literal['green','yellow','red']
 from .verticals import ReviewVertical
 EnforcementConsequence = Literal[
@@ -528,16 +530,16 @@ class DriveOptionList(BaseModel):
 class DriveBrowserList(BaseModel):
     current_folder: DriveFolder
     items: list[DriveBrowserItem] = Field(default_factory=list)
-    max_selection: int = 100
+    max_selection: int = MAX_BATCH_ITEMS
 
 class ResolveDriveSelection(BaseModel):
     drive_id: str = Field(default='default', min_length=1, max_length=100)
-    folder_ids: list[str] = Field(default_factory=list, max_length=100)
-    file_ids: list[str] = Field(default_factory=list, max_length=100)
+    folder_ids: list[str] = Field(default_factory=list, max_length=MAX_BATCH_ITEMS)
+    file_ids: list[str] = Field(default_factory=list, max_length=MAX_BATCH_ITEMS)
 
 class DriveSelectionResult(BaseModel):
     files: list[DriveCreativeFile] = Field(default_factory=list)
-    max_selection: int = 100
+    max_selection: int = MAX_BATCH_ITEMS
 
 class DriveCreativeList(BaseModel):
     files: list[DriveCreativeFile] = Field(default_factory=list)

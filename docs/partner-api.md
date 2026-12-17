@@ -221,7 +221,7 @@ Keep the API key in the ACP backend. Browser `<img>` and `<video>` elements cann
 
 ## LemmonMaxx batch jobs and asset cards
 
-The four-endpoint workflow accepts **1–100 creatives per batch**, evaluates only the requested offer, and provides lightweight card colors plus full asset details. Existing API keys work with their existing scopes and account limits; no key rotation is needed.
+The four-endpoint workflow accepts **1–300 creatives per batch**, evaluates only the requested offer, and provides lightweight card colors plus full asset details. Existing API keys work with their existing scopes and account limits; no key rotation is needed.
 
 ### 1. Submit a batch for one offer
 
@@ -241,9 +241,9 @@ curl -X POST 'https://api.adchecked.com/api/v1/jobs' \
 
 Required scope: `reviews:create`. `offer_name` accepts an enabled offer ID or its exact display name, ignoring case and repeated whitespace. Use authenticated `GET /api/v1/offers` (`reviews:read`) to discover valid `offer_id`, `offer_name`, and `policy_version` values. Unknown, ambiguous, or disabled names return `422`; an offer outside the account's entitlement returns `403`. There is no fallback to a different offer. The selected policy and override snapshot is frozen at submission and reused for retries. No other offer is evaluated or included in the batch's findings.
 
-Each creative requires a nonempty `asset_id` (up to 200 characters), `creative_name` (300), and public HTTPS `media_url` (4,000). Asset IDs must be unique within a batch. Empty batches, more than 100 items, duplicate IDs, and unexpected fields return `422` before any job is created.
+Each creative requires a nonempty `asset_id` (up to 200 characters), `creative_name` (300), and public HTTPS `media_url` (4,000). Asset IDs must be unique within a batch. Empty batches, more than 300 items, duplicate IDs, and unexpected fields return `422` before any job is created.
 
-Batch admission is atomic: all creatives are saved in Convex with their ownership, IDs, policy snapshot, and quota reservation before HTTP `202`. Monthly and queued-submission limits count each creative; a batch exceeding either limit returns `429` with `Retry-After: 60`, and none of it is accepted. LemmonMaxx's unlimited admission settings allow 100-item batches while execution remains bounded by worker capacity.
+Batch admission is atomic: all creatives are saved in Convex with their ownership, IDs, policy snapshot, and quota reservation before HTTP `202`. Monthly and queued-submission limits count each creative; a batch exceeding either limit returns `429` with `Retry-After: 60`, and none of it is accepted. LemmonMaxx's unlimited admission settings allow 300-item batches while execution remains bounded by worker capacity.
 
 The response includes:
 
@@ -307,7 +307,7 @@ curl -X POST 'https://api.adchecked.com/api/v1/assets/status-colors' \
   --data '{"asset_ids":["asset_12345","asset_12346"],"offer_name":"acp"}'
 ```
 
-Required scope: `reviews:read`. Accepts exactly one of `{"asset_id":"…"}` or `{"asset_ids":["…"]}`; a raw JSON array `["asset_12345","asset_12346"]` is also supported. Maximum 100 IDs per request. Optional `offer_name` selects the latest submission for that offer. Without it, the latest submission for each asset wins, including a newer pending or failed submission. Responses always use `data`, in request order:
+Required scope: `reviews:read`. Accepts exactly one of `{"asset_id":"…"}` or `{"asset_ids":["…"]}`; a raw JSON array `["asset_12345","asset_12346"]` is also supported. Maximum 300 IDs per request. Optional `offer_name` selects the latest submission for that offer. Without it, the latest submission for each asset wins, including a newer pending or failed submission. Responses always use `data`, in request order:
 
 ```json
 {

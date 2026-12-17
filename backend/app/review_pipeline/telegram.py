@@ -537,7 +537,7 @@ def finish_batch_item_and_notify(
     result: str | None = None,
     offer_outcomes: list[OfferOutcome] | None = None,
     message: str = '',
-) -> ReviewBatch:
+) -> ReviewBatch | None:
     from .storage import finish_batch_item, mark_batch_notification
 
     batch, should_notify = finish_batch_item(
@@ -548,7 +548,10 @@ def finish_batch_item_and_notify(
         result=result,
         offer_outcomes=offer_outcomes,
         message=message,
+        only_when_ready=status != 'upload_failed',
     )
+    if batch is None:
+        return None
     if all(item.status in {'complete', 'failed', 'upload_failed'} for item in batch.items):
         try:
             from .pdf_reports import ensure_batch_pdf

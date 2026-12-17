@@ -1,3 +1,4 @@
+import { MAX_BATCH_ITEMS } from '../../../shared/reviewLimits';
 import { isDemo } from '@/lib/demo';
 import { useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
@@ -29,9 +30,9 @@ function ShareLinkControl({ jobIds, clientId, offerId, label, size = 'sm', disab
   return <Dialog.Root>
     <Dialog.Trigger
       render={<Button size={size} variant="outline" />}
-      disabled={disabled || !jobIds.length || jobIds.length > 100 || mutation.isPending}
+      disabled={disabled || !jobIds.length || jobIds.length > MAX_BATCH_ITEMS || mutation.isPending}
       onClick={() => { if (!url) mutation.mutate(); }}
-      title={title ?? (jobIds.length > 100 ? 'Select up to 100 creatives per link' : `Share ${jobIds.length} completed creative${jobIds.length === 1 ? '' : 's'} in one public link, valid for 30 days`)}
+      title={title ?? (jobIds.length > MAX_BATCH_ITEMS ? `Select up to ${MAX_BATCH_ITEMS} creatives per link` : `Share ${jobIds.length} completed creative${jobIds.length === 1 ? '' : 's'} in one public link, valid for 30 days`)}
     >
       {mutation.isPending ? <LoaderCircle className="animate-spin" /> : <Link2 />} {label ?? (jobIds.length > 1 ? `Share ${jobIds.length} creatives` : 'Share creative')}
     </Dialog.Trigger>

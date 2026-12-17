@@ -30,7 +30,7 @@ export function PricingPage({ embedded = false }: { embedded?: boolean }) {
         ['What about existing free accounts?', 'Existing advertiser workspaces and their publisher teams keep their current access without a card or subscription. New advertiser workspaces require a paid subscription.'],
         ['Do publishers pay separately?', 'No. The advertiser pays for the workspace. Each included publisher team receives its own login and sees only its own submissions and your feedback.'],
         ['What happens at the limit?', 'Your allowance resets on the first day of each calendar month (UTC), including on annual plans. New submissions pause at the limit. Contact us to increase capacity; there are no automatic overage charges.'],
-        ['How do public links work?', 'Share one creative or up to 100 selected creatives per link. Anyone with the link can read the selected reviews without signing in. Links expire after 30 days and can be revoked at any time.'],
+        ['How do public links work?', 'Share one creative or up to 300 selected creatives per link. Anyone with the link can read the selected reviews without signing in. Links expire after 30 days and can be revoked at any time.'],
         ['Can publishers use my guidelines?', 'Yes. Publisher uploads automatically use the guidelines configured for their advertiser. Publishers cannot choose another advertiser or replace those guidelines.'],
         ['Can we connect an existing workflow?', 'Publishers can upload files directly with no integrations to configure. Contact sales about enterprise API access and an agreed rollout.'],
       ].map(([title, text]) => <div key={title}><h3 className="font-semibold">{title}</h3><p className="mt-2 text-sm leading-6 text-zinc-600">{text}</p></div>)}</div>

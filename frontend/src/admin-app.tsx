@@ -1,3 +1,4 @@
+import { MAX_BATCH_ITEMS } from '../../shared/reviewLimits';
 import { verticalLabel } from '../../convex/verticalCatalog';
 import { localStore } from '@/lib/browser-storage';
 import { demoBasepath, appPathname, apiUrl, isDemo, pageUrl } from '@/lib/demo';
@@ -164,6 +165,7 @@ import {
   createReview,
   type Finding,
   getBatch,
+  getBatchProgress,
   getBatches,
   getReport,
   getReviewEvidence,
@@ -213,7 +215,6 @@ const SIDEBAR_OPEN_KEY = 'vibe-check-sidebar-open';
 const DEFAULT_OPENROUTER_MODEL = 'deepseek/deepseek-v4-flash';
 const AD_COPY_PREVIEW_LENGTH = 56;
 const UPLOAD_CONCURRENCY = 10;
-const MAX_BATCH_ITEMS = 100;
 const MAX_OFFERS_PER_REVIEW = 10;
 const SOURCE_LABELS: Record<Finding['source'], string> = {
   ad_copy: 'Ad Copy',
@@ -602,8 +603,23 @@ function ReviewWorkspace() {
   const submittedItems = batchItems.filter(
     (item): item is BatchItem & { jobId: string } => Boolean(item.jobId)
   );
+  const activeBatchId = batchItems.find((item) => item.batchId)?.batchId;
+  const pollBatch = Boolean(activeBatchId && !isDemo());
+  const singleItems = pollBatch ? [] : submittedItems;
+  const batchProgress = useQuery({
+    queryKey: ['batch-progress', activeBatchId],
+    queryFn: () => getBatchProgress(activeBatchId!),
+    enabled: pollBatch && submittedItems.length > 0,
+    refetchInterval: (query) => {
+      if (isSubmitting) return 1500;
+      return submittedItems.every(({ jobId }) => {
+        const status = query.state.data?.[jobId];
+        return (status?.status === 'complete' && status.report_ready) || status?.status === 'failed';
+      }) ? false : 1500;
+    },
+  });
   const statusQueries = useQueries({
-    queries: submittedItems.map((item) => ({
+    queries: singleItems.map((item) => ({
       queryKey: ['status', item.jobId],
       queryFn: () => getStatus(item.jobId),
       refetchInterval: (query: { state: { data?: Status } }) => {
@@ -614,9 +630,17 @@ function ReviewWorkspace() {
   });
 
   const queryByItemId = new Map(
-    submittedItems.map((item, index) => [item.id, statusQueries[index]] as const)
+    singleItems.map((item, index) => [item.id, statusQueries[index]] as const)
   );
   const rows = batchItems.map((item) => {
+    if (pollBatch && item.jobId) {
+      return {
+        item,
+        status: batchProgress.data?.[item.jobId] ?? queryClient.getQueryData<Status>(['status', item.jobId]),
+        queryError: batchProgress.error,
+        retry: batchProgress.refetch,
+      };
+    }
     const query = queryByItemId.get(item.id);
     return {
       item,
@@ -626,17 +650,14 @@ function ReviewWorkspace() {
     };
   });
 
-  const overallProgress = useMemo(() => {
-    if (!rows.length) return 0;
-    const total = rows.reduce((sum, row) => sum + progressFor(row.item, row.status), 0);
-    return Math.round(total / rows.length);
-  }, [rows]);
   const failedCount = rows.filter(
     ({ item, status }) => Boolean(item.error) || status?.status === 'failed'
   ).length;
-  const completeCount = rows.filter(({ status }) => status?.report_ready).length;
+  const completeCount = rows.filter(({ status }) => status?.status === 'complete' && status.report_ready).length;
   const pendingCount = rows.length - completeCount - failedCount;
-  const activeBatchId = batchItems.find((item) => item.batchId)?.batchId;
+  const totalProgress = rows.reduce((sum, row) => sum + progressFor(row.item, row.status), 0);
+  // Rounding 299 of 300 finished jobs must not mark the batch complete.
+  const overallProgress = rows.length ? Math.min(pendingCount ? 99 : 100, Math.round(totalProgress / rows.length)) : 0;
 
   function updateBatchItem(id: string, patch: Partial<BatchItem>) {
     setBatchItems((current) =>
@@ -981,7 +1002,7 @@ function ReviewWorkspace() {
                     onChange={(event) => setSelectedFiles(Array.from(event.currentTarget.files ?? []))}
                   />
                   <p id="creative-help" className="text-xs leading-5 text-muted-foreground">
-                    MP4, JPG, PNG, or WebP · up to 400 MB each · up to {UPLOAD_CONCURRENCY} uploads at a time
+                    MP4, JPG, PNG, or WebP · up to 400 MB each · up to {MAX_BATCH_ITEMS} files per batch · {UPLOAD_CONCURRENCY} parallel uploads
                   </p>
                 </div>
               )}
@@ -1196,7 +1217,7 @@ function ReviewWorkspace() {
                           item={item}
                           status={status}
                           queryError={queryError}
-                          onRetry={retry ? () => void retry() : undefined}
+                          onRetry={retry}
                         />
                       ))}
                     </TableBody>
@@ -1247,7 +1268,7 @@ function EmptyBatchState() {
   );
 }
 
-function BatchRow({
+const BatchRow = React.memo(function BatchRow({
   item,
   onRetry,
   queryError,
@@ -1294,7 +1315,7 @@ function BatchRow({
       </TableCell>
       <TableCell className="text-right">
         {queryError && onRetry ? (
-          <Button type="button" variant="outline" size="xs" onClick={onRetry}>
+          <Button type="button" variant="outline" size="xs" onClick={() => onRetry()}>
             <RefreshCw />
             Retry
           </Button>
@@ -1325,7 +1346,7 @@ function BatchRow({
       </TableCell>
     </TableRow>
   );
-}
+});
 
 type HistoryResultFilter = 'all' | OverallStatus | 'na';
 type HistoryTypeFilter = 'all' | 'creative' | 'copy_only';
