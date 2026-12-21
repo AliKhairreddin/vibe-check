@@ -48,7 +48,9 @@ export const listPublishers = query({
   args: { ...secret, clientId: v.string() }, returns: v.any(), handler: async (ctx, args) => {
     authorize(args.secret);
     const rows = await ctx.db.query('publishers').withIndex('by_client_id', q => q.eq('clientId', args.clientId)).take(1000);
-    return rows.map(p => ({ publisherId: p.publisherId, name: p.name, username: p.username, status: p.status, createdAt: p.createdAt, inviteExpiresAt: p.inviteExpiresAt ?? null, managedLogin: p.organizationId === 'digital-nudge' }));
+    return rows.map(p => ({ publisherId: p.publisherId, name: p.name, username: p.username, status: p.status, createdAt: p.createdAt,
+      inviteExpiresAt: p.inviteExpiresAt ?? null, managedLogin: p.organizationId === 'digital-nudge',
+      approvalMode: p.approvalMode ?? null, approvalVersion: p.approvalVersion ?? 0 }));
   },
 });
 export const getPublisher = query({

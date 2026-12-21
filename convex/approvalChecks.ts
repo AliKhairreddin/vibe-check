@@ -2,7 +2,7 @@ import { ConvexError, v } from 'convex/values';
 import { mutation, query, type QueryCtx, type MutationCtx } from './_generated/server.js';
 import type { Doc } from './_generated/dataModel';
 import { assessment, mode } from './approvalTypes.ts';
-import { authorizedWebhook, checkFor, settings } from './approvalState.ts';
+import { authorizedWebhook, checkFor, releaseSettings, settings } from './approvalState.ts';
 import { authorize, log } from './activity.ts';
 import { publicProfile } from './offers.ts';
 import { selectedVertical } from './verticals.ts';
@@ -46,6 +46,26 @@ export const save = mutation({
   },
 });
 
+export const savePublisher = mutation({
+  args: { ...scope, actor: v.string(), publisherId: v.string(), mode: v.union(mode, v.null()), expectedVersion: v.number() },
+  returns: v.object({ approvalMode: v.union(mode, v.null()), approvalVersion: v.number() }),
+  handler: async (ctx, args) => {
+    authorize(args.secret);
+    const { offerId, publisherId, mode: approvalMode } = args;
+    const publisher = await ctx.db.query('publishers').withIndex('by_publisher_id', q => q.eq('publisherId', publisherId)).unique();
+    if (!publisher || publisher.clientId !== offerId) throw new ConvexError('Publisher unavailable');
+    const version = publisher.approvalVersion ?? 0;
+    if (args.expectedVersion !== version) throw new ConvexError('Settings changed');
+    if ((publisher.approvalMode ?? null) === approvalMode) return { approvalMode, approvalVersion: version };
+    const approvalVersion = version + 1;
+    await ctx.db.patch(publisher._id, { approvalMode: approvalMode ?? undefined, approvalVersion });
+    await log(ctx, { advertiser: offerId, publisher: publisherId, actor: args.actor, source: 'dashboard',
+      action: 'Publisher approvals · ' + (publisher.approvalMode ?? 'default') + ' → ' + (approvalMode ?? 'default'),
+      target: publisher.name, status: 200 });
+    return { approvalMode, approvalVersion };
+  },
+});
+
 export const revision = query({
   args: { ...scope, version: v.number(), vertical: v.optional(v.string()) }, returns: v.any(),
   handler: async (ctx, args) => {
@@ -66,7 +86,7 @@ export const revision = query({
 async function current(ctx: QueryCtx, row: Doc<'approvalChecks'>) {
   const { offerId, jobId } = row;
   const [config, stat, decision, review, base] = await Promise.all([
-    settings(ctx, offerId),
+    releaseSettings(ctx, offerId, jobId),
     ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id', q => q.eq('jobId', jobId).eq('offerId', offerId)).unique(),
     ctx.db.query('clientReviewDecisions').withIndex('by_client_id_and_offer_id_and_job_id',
       q => q.eq('clientId', offerId).eq('offerId', offerId).eq('jobId', jobId)).unique(),
@@ -116,7 +136,7 @@ export const claim = mutation({
       timestamp: f.timestamp ?? null, url: await ctx.storage.getUrl(f.storageId),
     })));
     await ctx.db.patch(row._id, { state: 'checking', attempts: row.attempts + 1, token: args.token, due: now + 300000,
-      updatedAt: now, mode: config.mode, message: undefined, settingsVersion: config.version, baseVersion, verticalVersion });
+      updatedAt: now, ...config, message: undefined, baseVersion, verticalVersion });
     return { offerId, jobId, first, evidence, frames, base: publicProfile(base), policy, verticalVersion,
       original: { result: first, summary: report.summary ?? '', findings: report.findings ?? [],
         baseVersion: report.guideline_version ?? snapshot?.guidelineVersion ?? 0, verticalVersion: report.vertical_policy_version ?? 0 } };
@@ -140,8 +160,9 @@ export const finish = mutation({
     }
     const { config, baseVersion, verticalVersion, first, stat } = active;
     const release = { token: undefined, updatedAt: now };
-    if (config.version !== row.settingsVersion || baseVersion !== row.baseVersion || verticalVersion !== row.verticalVersion) {
-      await ctx.db.patch(row._id, { ...release, state: 'queued', due: now, attempts: 0 });
+    if (config.settingsPublisherId !== row.settingsPublisherId || config.settingsVersion !== row.settingsVersion ||
+        baseVersion !== row.baseVersion || verticalVersion !== row.verticalVersion) {
+      await ctx.db.patch(row._id, { ...release, ...config, state: 'queued', due: now, attempts: 0 });
       return null;
     }
     if (args.error || !second || (!tie && (second.result !== first || first === 'yellow'))) {

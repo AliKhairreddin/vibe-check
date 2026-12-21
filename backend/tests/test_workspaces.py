@@ -161,6 +161,29 @@ async def test_publisher_cannot_read_other_publishers_or_change_advertiser_decis
 
 
 @pytest.mark.anyio
+async def test_only_own_advertiser_can_change_publisher_approvals(portal, monkeypatch):
+    calls = []
+    def call(kind, path, args):
+        calls.append((kind, path, args))
+        return {'approvalMode': args['mode'], 'approvalVersion': 1}
+    monkeypatch.setattr(workspaces.storage, '_convex_call', call)
+    path = '/api/client/kissterra/publishers/publisher-a/approval-settings'
+    body = {'mode': 'strict', 'expected_version': 0}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://app.adchecked.com',
+                                 headers={'origin': 'https://app.adchecked.com'}, cookies=portal['cookies']()) as client:
+        assert (await client.put(path, json=body)).status_code == 403
+        client.cookies.update(portal['cookies']('client'))
+        assert (await client.put(path.replace('kissterra', 'acp'), json=body)).status_code == 404
+        assert (await client.put(path, json={**body, 'subscribe': False})).status_code == 422
+        assert (await client.put(path, json={'expected_version': 0})).status_code == 422
+        assert not calls
+        result = await client.put(path, json=body)
+        assert result.status_code == 200
+        assert calls == [('mutation', 'approvalChecks:savePublisher', {'offerId': 'kissterra', 'publisherId': 'publisher-a',
+                          'actor': 'kissterra', 'mode': 'strict', 'expectedVersion': 0})]
+
+
+@pytest.mark.anyio
 async def test_publisher_list_cannot_override_its_publisher_scope(portal, monkeypatch):
     calls = []
     monkeypatch.setattr(main, 'list_client_reviews', lambda *args, **kwargs: calls.append((args, kwargs)) or [])

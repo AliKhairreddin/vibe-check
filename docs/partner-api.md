@@ -102,7 +102,7 @@ Every path below is relative to `/api/v1/advertisers/{client_id}`. Read the curr
 
 | Request | Behavior |
 | --- | --- |
-| `GET /approval-settings` | Returns `mode`, `version` and `subscribed`. |
+| `GET /approval-settings` | Returns the advertiser default `mode`, `version` and `subscribed`. |
 | `PUT /approval-settings` | Send `{"mode":"strict","expected_version":0}` if the current version is 0. Optionally include `subscribe` to enable or disable signed updates for this advertiser. Enabling requires a configured webhook and signing secret. |
 | `GET /guidelines` | Read the current default policy. |
 | `PUT /guidelines` | Replace the policy using `official_guidelines`, `internal_overrides`, `enabled` and `expected_version`. Each rule has `override_id`, `title`, `guidance`, `rationale` and `enabled`. Preserve any rules you want to keep. |
@@ -110,6 +110,8 @@ Every path below is relative to `/api/v1/advertisers/{client_id}`. Read the curr
 | `PUT /verticals/{vertical_id}` | Send the same fields as the default policy plus `name` and `include_default`. Use version 0 for an unsaved category. |
 | `GET /guidelines/versions/{version}` | Preview an earlier revision. Add `?vertical=auto-insurance` for a category. To restore, save the desired fields with the current version. This creates a new revision. |
 | `POST /reviews/{review_id}/retry` | Queue a failed verification again. Returns 202 when queued or 409 if ineligible. |
+
+These settings control the advertiser default. Advertisers can configure [publisher overrides](publisher-workspaces.md#publisher-approval-modes) in their portal. Updating the default preserves those overrides.
 
 Kissterra starts in `strict` mode. Other advertisers start in `manual`. Strict and `balanced` start an independent check when a creative is released. It uses saved copy, sampled frames, text recognition and transcripts against current applicable guidelines. Disagreement, a yellow result or changed rules prompt a final review. Green approves, red rejects and unresolved policy concerns are rejected in Strict or left pending for a person in Balanced. Manual skips automatic decisions. A technical failure or incomplete evidence keeps the decision pending even in Strict. Temporary failures retry automatically. A manual override takes precedence. Completed decisions are unaffected by later settings changes.
 

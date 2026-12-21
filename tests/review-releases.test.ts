@@ -571,6 +571,44 @@ test('strict rejects unresolved concerns, balanced asks and manual skips the que
   }
 });
 
+test('publisher approval settings are versioned per membership and cannot cross advertisers', async () => {
+  const { ctx, tables, add } = fixture();
+  const args = { offerId: 'kissterra', publisherId: 'one', expectedVersion: 0, actor: 'advertiser', mode: 'manual' };
+  await ctx.db.insert('publishers', { clientId: 'kissterra', publisherId: 'one', name: 'One' });
+  await assert.rejects(invoke(approval.savePublisher, ctx, { ...args, offerId: 'acp' }), /Publisher unavailable/);
+  await assert.rejects(invoke(approval.savePublisher, ctx, { ...args, secret: 'invalid' }), /Unauthorized/);
+  assert.deepEqual(await invoke(approval.savePublisher, ctx, args), { approvalMode: 'manual', approvalVersion: 1 });
+  assert.equal(tables.activityEvents[0].publisher, 'one');
+  await assert.rejects(invoke(approval.savePublisher, ctx, { ...args, mode: null }), /Settings changed/);
+  assert.deepEqual(await invoke(approval.get, ctx, { offerId: 'kissterra' }), { mode: 'strict', version: 0, subscribed: false });
+  for (const jobId of ['override', 'other', 'unowned']) {
+    if (jobId !== 'unowned') await ctx.db.insert('publisherSubmissions', {
+      clientId: 'kissterra', jobId, publisherId: jobId === 'override' ? 'one' : 'two',
+    });
+    await add(jobId);
+  }
+  await invoke(release, ctx, { jobIds: ['override', 'other', 'unowned'], offerIds: ['kissterra'], confirmed: true, releasedBy: 'admin' });
+  assert.deepEqual(tables.approvalChecks.map(row => row.jobId), ['other', 'unowned']);
+});
+
+test('a publisher edit supersedes in-flight verification even if both settings versions are equal', async () => {
+  const { ctx, tables } = await releaseForVerification('balanced');
+  const publisher = { offerId: 'kissterra', publisherId: 'one', actor: 'advertiser' };
+  await ctx.db.insert('publishers', { clientId: 'kissterra', publisherId: 'one', name: 'One' });
+  await ctx.db.insert('publisherSubmissions', { clientId: 'kissterra', publisherId: 'one', jobId: 'creative' });
+  await invoke(approval.claim, ctx, { token: 'worker' });
+  await invoke(approval.savePublisher, ctx, { ...publisher, mode: 'strict', expectedVersion: 0 });
+  await invoke(approval.finish, ctx, { ...approvalArgs, second: assessment });
+  assert.equal(tables.approvalChecks[0].state, 'queued');
+  assert.equal(tables.approvalChecks[0].mode, 'strict');
+  assert.equal(tables.clientReviewDecisions, undefined);
+  await invoke(approval.claim, ctx, { token: 'retry' });
+  await invoke(approval.savePublisher, ctx, { ...publisher, mode: 'manual', expectedVersion: 1 });
+  await invoke(approval.finish, ctx, { ...approvalArgs, token: 'retry', second: assessment });
+  assert.equal(tables.approvalChecks[0].state, 'cancelled');
+  assert.equal(tables.clientReviewDecisions, undefined);
+});
+
 test('a policy edit invalidates an in-flight result and manual decisions always win', async () => {
   const { ctx, tables } = await releaseForVerification();
   await invoke(approval.claim, ctx, { token: 'worker' });

@@ -1,5 +1,7 @@
 import { requestJson, type CreativeText, type OfferProfile, type ClientSession, type ClientReviewItem, type ClientReviewList, type OfferResult, type ReviewEvidenceFrame } from './api';
-export type Publisher = { managedLogin?: boolean; publisherId: string; name: string; username: string; status: 'invited' | 'active' | 'suspended'; createdAt: number; inviteExpiresAt: number | null };
+export type ApprovalMode = 'manual' | 'balanced' | 'strict';
+type PublisherApproval = { approvalMode: ApprovalMode | null; approvalVersion: number };
+export type Publisher = PublisherApproval & { managedLogin?: boolean; publisherId: string; name: string; username: string; status: 'invited' | 'active' | 'suspended'; createdAt: number; inviteExpiresAt: number | null };
 export type Invitation = { publisher_id: string; username: string; invite_url: string };
 export type Submission = { vertical?: string; released: boolean; jobId: string; publisherId: string; fileName: string; status: string; progress: number; message: string; createdAt: number };
 export type Plan = { clientId: string; plan: 'pilot' | 'starter' | 'growth' | 'enterprise'; publisherLimit: number; monthlyReviewLimit: number; monthlyReviews: number; publishers: number };
@@ -9,6 +11,8 @@ const json = (body: unknown, method = 'POST') => ({ method, headers: { 'content-
 const base = (clientId: string) => `/api/client/${encodeURIComponent(clientId)}`;
 const shares = (clientId?: string) => clientId ? `${base(clientId)}/shares` : '/api/shares';
 export const listPublishers = (clientId: string) => requestJson<Publisher[]>(`${base(clientId)}/publishers`);
+export const savePublisherApproval = (clientId: string, publisherId: string, mode: ApprovalMode | null, version: number) =>
+  requestJson<PublisherApproval>(`${base(clientId)}/publishers/${encodeURIComponent(publisherId)}/approval-settings`, json({ mode, expected_version: version }, 'PUT'));
 export const createPublisher = (clientId: string, name: string) => requestJson<Invitation>(`${base(clientId)}/publishers`, json({ name }));
 export const invitePublisher = (clientId: string, publisherId: string) => requestJson<Invitation>(`${base(clientId)}/publishers/${publisherId}/invite`, { method: 'POST' });
 export const suspendPublisher = (clientId: string, publisherId: string) => requestJson(`${base(clientId)}/publishers/${publisherId}`, { method: 'DELETE' });

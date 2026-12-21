@@ -3,21 +3,60 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ArrowUpRight, BookOpen, CheckCircle2, CircleHelp, Clock3, RefreshCw, ShieldCheck, UserRound, XCircle } from 'lucide-react';
 import { requestJson, type ClientReviewItem } from '@/lib/api';
-import { getWorkspaceGuidelines, listWorkspaceVerticals } from '@/lib/workspace-api';
+import { getWorkspaceGuidelines, listPublishers, listWorkspaceVerticals, savePublisherApproval, type ApprovalMode, type Publisher } from '@/lib/workspace-api';
 import { useClientAuth, ClientPortalFrame } from './client-dashboard';
 import { useWorkspace } from './workspace-context';
 import { Badge } from './ui/badge';
 import { Button, buttonVariants } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
+import { Select } from './ui/select';
 
 const choices = [
   { id: 'strict', name: 'Strict', icon: ShieldCheck, text: 'Automatically approve compliant creatives and reject violations. Reject any policy concern that remains unresolved after the final check.' },
   { id: 'balanced', name: 'Balanced', icon: CircleHelp, text: 'Decide clear cases automatically. Send unresolved policy concerns to your team for a decision.' },
   { id: 'manual', name: 'Manual', icon: UserRound, text: 'Your team approves or rejects each release using the initial AdChecked report.' },
 ] as const;
-type Mode = typeof choices[number]['id'];
-type Settings = { mode: Mode; version: number; subscribed: boolean };
+type Settings = { mode: ApprovalMode; version: number; subscribed: boolean };
 const date = (value: number) => new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+
+function PublisherModeRow({ publisher, defaultMode }: { publisher: Publisher; defaultMode: ApprovalMode }) {
+  const { clientId } = useWorkspace();
+  const cache = useQueryClient();
+  const [draft, setDraft] = useState<{ mode: ApprovalMode | null; version: number }>();
+  const { publisherId, name, approvalMode, approvalVersion } = publisher;
+  const key = ['publishers', clientId];
+  const save = useMutation({
+    mutationFn: (value: NonNullable<typeof draft>) => savePublisherApproval(clientId, publisherId, value.mode, value.version),
+    onSuccess: result => {
+      cache.setQueryData<Publisher[]>(key, rows => rows?.map(row => row.publisherId === publisherId ? { ...row, ...result } : row));
+      setDraft(undefined);
+    },
+  });
+  const selected = draft ? draft.mode : approvalMode;
+  return <div className="grid min-w-0 gap-2 py-3 first:pt-0 last:pb-0">
+    <div className="grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+      <div className="min-w-0">
+        <p className="text-sm font-medium wrap-anywhere">{name}</p>
+        <p className="text-xs text-muted-foreground wrap-anywhere">{publisher.username}</p>
+      </div>
+      <div className="flex min-w-0 items-center gap-2">
+        <Select aria-label={`Approval mode for ${name}`} className="h-10 flex-1 sm:h-9 sm:w-44 sm:flex-none" disabled={save.isPending}
+          value={selected ?? 'default'} active={Boolean(selected)}
+          options={[{ value: 'default', label: `Default (${choices.find(c => c.id === defaultMode)?.name})` },
+            ...choices.map(c => ({ value: c.id, label: c.name }))]}
+          onValueChange={value => {
+            save.reset();
+            setDraft({ mode: choices.find(c => c.id === value)?.id ?? null, version: draft?.version ?? approvalVersion });
+          }} />
+        <Button className="h-10 sm:h-9" aria-label={`Save approval mode for ${name}`} disabled={!draft || selected === approvalMode || save.isPending}
+          onClick={() => draft && save.mutate(draft)}>{save.isPending ? 'Saving…' : 'Save'}</Button>
+      </div>
+    </div>
+    {save.isSuccess && <p role="status" className="text-xs text-muted-foreground">Approval mode saved for {name}.</p>}
+    {save.error && <div role="alert" className="text-sm text-destructive">{save.error.message} <Button size="sm" variant="outline"
+      onClick={() => { save.reset(); setDraft(undefined); void cache.invalidateQueries({ queryKey: key }); }}>Reload</Button></div>}
+  </div>;
+}
 
 export function ApprovalSettingsPage() {
   const { session } = useClientAuth();
@@ -28,6 +67,7 @@ export function ApprovalSettingsPage() {
   const cache = useQueryClient();
   const [draft, setDraft] = useState<Settings>();
   const query = useQuery({ queryKey: ['approval-settings', clientId], queryFn: () => requestJson<Settings>(path), enabled });
+  const publishers = useQuery({ queryKey: ['publishers', clientId], queryFn: () => listPublishers(clientId), enabled });
   const policy = useQuery({ queryKey: ['workspace-guidelines', clientId], queryFn: () => getWorkspaceGuidelines(clientId), enabled });
   const verticals = useQuery({ queryKey: ['workspace-verticals', clientId], queryFn: () => listWorkspaceVerticals(clientId), enabled });
   const save = useMutation({
@@ -44,12 +84,12 @@ export function ApprovalSettingsPage() {
       <header className="grid gap-2">
         <p className="text-sm font-medium text-muted-foreground">{name}</p>
         <div className="flex flex-wrap items-center justify-between gap-2"><h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Automatic approvals</h1>
-          {current && <Badge variant="outline" className="capitalize"><span className={current.mode === 'manual' ? 'size-2 rounded-full bg-zinc-400' : 'size-2 rounded-full bg-emerald-500'} />{current.mode} · Active</Badge>}
+          {current && <Badge variant="outline" className="capitalize"><span className={current.mode === 'manual' ? 'size-2 rounded-full bg-zinc-400' : 'size-2 rounded-full bg-emerald-500'} />Default · {current.mode}</Badge>}
         </div>
         <p className="text-sm leading-6 text-muted-foreground">Choose how {name} decides on creatives released by your publishers.</p>
       </header>
       {!enabled ? <p>Only advertisers can manage approvals.</p> : query.error ? <p role="alert">{query.error.message} <Button variant="outline" onClick={() => void query.refetch()}>Retry</Button></p> : !selected ? <p>Loading settings…</p> : <>
-        <Card><CardHeader><CardTitle>Approval mode</CardTitle><CardDescription>You can override any decision from Reviews.</CardDescription></CardHeader>
+        <Card><CardHeader><CardTitle>Default approval mode</CardTitle><CardDescription>Applies to new publishers and anyone using the default. You can override individual decisions in the Review queue.</CardDescription></CardHeader>
           <CardContent className="grid gap-4">
             <fieldset disabled={save.isPending} className="grid gap-2.5" aria-label="Approval mode">
               {choices.map(({ id, icon: Icon, name: label, text }) => <label key={id} className={'flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition-colors focus-within:ring-2 focus-within:ring-ring ' + (id === selected.mode ? 'border-primary bg-primary/5' : 'hover:bg-muted/40')}>
@@ -58,13 +98,25 @@ export function ApprovalSettingsPage() {
                 <input type="radio" name="approval-mode" className="mt-1 size-4 accent-primary" checked={selected.mode === id} onChange={() => { save.reset(); setDraft({ ...selected, mode: id }); }} />
               </label>)}
             </fieldset>
-            {selected.mode !== 'manual' && <p className="flex gap-2 text-xs leading-5 text-muted-foreground"><Clock3 className="mt-0.5 size-4 shrink-0" />Missing evidence or a service failure keeps the decision pending. Temporary errors retry automatically.</p>}
+            <p className="flex gap-2 text-xs leading-5 text-muted-foreground"><Clock3 className="mt-0.5 size-4 shrink-0" />In automatic modes, missing evidence or a service failure keeps the decision pending. Temporary errors retry automatically.</p>
             {current?.subscribed && <label className="flex gap-2 text-sm"><input type="checkbox" checked={selected.subscribed} onChange={e => setDraft({ ...selected, subscribed: e.target.checked })} />Send decision updates to the connected API webhook</label>}
             {save.error && <div role="alert" className="text-sm text-destructive">{save.error.message} <Button variant="outline" onClick={() => { setDraft(undefined); save.reset(); void query.refetch(); }}>Reload</Button></div>}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
               <span role="status" className="text-xs text-muted-foreground">{dirty ? 'Unsaved changes' : save.isSuccess ? 'Approval settings saved' : 'Completed decisions stay unchanged.'}</span>
               <Button disabled={!dirty || save.isPending} onClick={() => save.mutate(selected)}>{save.isPending ? 'Saving…' : 'Save settings'}</Button>
             </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Publisher overrides</CardTitle>
+            <CardDescription>Give a publisher its own mode or select Default to follow {name}’s settings.</CardDescription>
+          </CardHeader>
+          <CardContent className="divide-y">
+            {publishers.error ? <p role="alert">{publishers.error.message} <Button variant="outline" onClick={() => void publishers.refetch()}>Retry</Button></p>
+              : !publishers.data || !current ? <p className="text-sm text-muted-foreground">Loading publishers…</p>
+              : !publishers.data.length ? <p className="text-sm text-muted-foreground">Invited publishers will appear here.</p>
+              : publishers.data.map(publisher => <PublisherModeRow key={publisher.publisherId} publisher={publisher} defaultMode={current.mode} />)}
           </CardContent>
         </Card>
         <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-2"><CardTitle className="flex items-center gap-2"><BookOpen className="size-5" />Review guidelines</CardTitle>

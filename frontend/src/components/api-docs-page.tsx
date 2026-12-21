@@ -103,7 +103,7 @@ const endpoints: Array<{
   },
   {
     method: 'PUT', path: '/advertisers/{client_id}/approval-settings', scope: 'advertiser:manage:{client_id}', title: 'Control automatic approvals',
-    description: 'GET returns the current mode and version. PUT accepts mode (strict, balanced or manual), expected_version and optional subscribe for signed approval.updated events. The approval endpoint includes verification details.',
+    description: 'GET returns the advertiser default mode and version. PUT accepts mode (strict, balanced or manual), expected_version and optional subscribe for signed approval.updated events. Publisher overrides stay in effect.',
   },
   {
     method: 'POST', path: '/reviews/{review_id}/release', scope: 'reviews:release', title: 'Release for client approval',

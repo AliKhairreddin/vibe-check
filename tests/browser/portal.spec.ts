@@ -28,13 +28,13 @@ for (const surface of ['client', 'admin']) {
   });
 }
 
-async function openWorkspace(page: Page, role: 'client' | 'publisher' = 'client', reviews: ClientReviewItem[] = []) {
+async function openWorkspace(page: Page, role: 'client' | 'publisher' = 'client', reviews: ClientReviewItem[] = [], publishers: object[] = []) {
   await page.route('**/api/client/session', route => route.fulfill({ json: {
     role, username: 'fixture-user', publisher_name: 'Fixture Publisher',
     portals: [{ client_id: 'fixture', display_name: 'Fixture Insurance' }],
   } }));
   await page.route('**/api/client/fixture/activity', route => route.fulfill({ status: 202, json: {} }));
-  await page.route('**/api/client/fixture/publishers', route => route.fulfill({ json: [] }));
+  await page.route('**/api/client/fixture/publishers', route => route.fulfill({ json: publishers }));
   await page.route('**/api/client/fixture/verticals', route => route.fulfill({ json: [
     { verticalId: 'auto-insurance', name: 'Active vertical', enabled: true },
     { verticalId: 'home-insurance', name: 'Inactive vertical', enabled: false },
@@ -202,6 +202,7 @@ test('the publisher can open uploads and sees advertiser decisions as read-only'
   await expect(page.getByRole('button', { name: 'Release batch' })).toBeEnabled();
   await expect(card.getByRole('button', { name: /^(Approve|Disapprove|Reset)$/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Publishers', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Automatic approvals' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Uploads & progress' }).click();
   await expect(page.getByRole('heading', { name: 'Uploads & progress' })).toBeVisible();
 });
@@ -220,4 +221,43 @@ test('advertisers can change approval mode using the saved version', async ({ pa
   await page.getByRole('button', { name: 'Save settings' }).click();
   await expect(page.getByText('Approval settings saved')).toBeVisible();
   expect(saved).toEqual({ expected_version: 1, mode: 'strict', subscribe: false });
+});
+
+test('a publisher override can be saved and cleared independently of the default', async ({ page }) => {
+  const teams = ['First', 'Second'].map(name => ({
+    name, publisherId: name, username: name.toLowerCase(), approvalMode: null, approvalVersion: 0,
+  }));
+  const writes: unknown[] = [];
+  await page.route('**/api/client/fixture/guidelines', route => route.fulfill({ json: { enabled: true, version: 4 } }));
+  await page.route('**/api/client/fixture/approval-settings', route => {
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({ json: { mode: 'manual', version: 7, subscribed: false } });
+  });
+  await page.route('**/api/client/fixture/publishers/First/approval-settings', route => {
+    const body = route.request().postDataJSON();
+    writes.push(body);
+    Object.assign(teams[0], { approvalMode: body.mode, approvalVersion: writes.length });
+    return route.fulfill({ json: { approvalMode: body.mode, approvalVersion: writes.length } });
+  });
+  await openWorkspace(page, 'client', [], teams);
+  await page.getByRole('button', { name: 'Automatic approvals' }).click();
+  const mode = page.getByRole('combobox', { name: 'Approval mode for First' });
+  const save = page.getByRole('button', { name: 'Save approval mode for First' });
+  await expect(mode).toHaveText('Default (Manual)');
+  await mode.click();
+  await page.getByRole('option', { name: 'Strict' }).click();
+  await save.click();
+  await expect(page.getByText('Approval mode saved for First.')).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Approval mode for Second' })).toHaveText('Default (Manual)');
+  await expect(page.getByRole('radio', { name: /Manual/ })).toBeChecked();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/client/approvals?surface=client');
+  await expect(mode).toHaveText('Strict');
+  await expect(save).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await mode.click();
+  await page.getByRole('option', { name: 'Default (Manual)' }).click();
+  await save.click();
+  await expect(page.getByText('Approval mode saved for First.')).toBeVisible();
+  expect(writes).toEqual([{ mode: 'strict', expected_version: 0 }, { mode: null, expected_version: 1 }]);
 });

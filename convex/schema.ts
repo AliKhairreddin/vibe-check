@@ -17,6 +17,7 @@ export default defineSchema({
   approvalChecks: defineTable({
     jobId: v.string(), offerId: v.string(), state, mode, attempts: v.number(),
     due: v.optional(v.number()), token: v.optional(v.string()), settingsVersion: v.number(),
+    settingsPublisherId: v.optional(v.string()),
     baseVersion: v.optional(v.number()), verticalVersion: v.optional(v.number()),
     message: v.optional(v.string()), second: v.optional(assessment), tie: v.optional(assessment),
     decision: v.optional(v.union(v.literal('approved'), v.literal('disapproved'))),
@@ -61,6 +62,7 @@ export default defineSchema({
     .index('by_owner_key_and_offer_id', ['ownerKey', 'offerId']),
   publishers: defineTable({
     organizationId: v.optional(v.string()), publisherId: v.string(), clientId: v.string(), name: v.string(), username: v.string(),
+    approvalMode: v.optional(mode), approvalVersion: v.optional(v.number()),
     status: v.union(v.literal('invited'), v.literal('active'), v.literal('suspended')),
     passwordHash: v.optional(v.string()), inviteHash: v.optional(v.string()),
     inviteExpiresAt: v.optional(v.number()), authVersion: v.number(), createdAt: v.number(),

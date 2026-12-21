@@ -79,8 +79,8 @@ export function seedDemo(now: number, nonce: string): DemoState {
     return review;
   });
   return { offers, reviews, batches, publishers: [
-    { publisherId: DEMO_PUBLISHER, name: 'Northstar Studio (fictional)', username: 'northstar@demo.example', status: 'active', createdAt: now - 6 * 86400000, inviteExpiresAt: null },
-    { publisherId: 'demo-orbit', name: 'Orbit Creative (fictional)', username: 'orbit@demo.example', status: 'active', createdAt: now - 3 * 86400000, inviteExpiresAt: null },
+    { publisherId: DEMO_PUBLISHER, name: 'Northstar Studio (fictional)', username: 'northstar@demo.example', status: 'active', createdAt: now - 6 * 86400000, inviteExpiresAt: null, approvalMode: null, approvalVersion: 0 },
+    { publisherId: 'demo-orbit', name: 'Orbit Creative (fictional)', username: 'orbit@demo.example', status: 'active', createdAt: now - 3 * 86400000, inviteExpiresAt: null, approvalMode: null, approvalVersion: 0 },
   ], shares: [], emails: [], automations: [{ automation_id: 'demo-daily', name: 'Fictional campaign check', enabled: false, folder_id: 'demo-sample-folder', file_name_pattern: '*.png', time_of_day: '09:00', timezone: 'America/Toronto', days_of_week: [0, 1, 2, 3, 4], include_subfolders: false, created_at: now - 86400000, updated_at: now, last_run_at: now - 3600000, last_run_status: 'complete', last_run_message: 'Simulated check. No Drive access or notifications.', last_batch_id: batches[0].batch_id }], plan: { plan: 'growth', publisherLimit: 25, monthlyReviewLimit: 1000 },
   activity: [{ at: now - 60000, message: 'Harbor campaign reviewed; two creatives await release.' }, { at: now - 120000, message: 'Advertiser requested a correction to the government affiliation claim.' }] };
 }

@@ -7,6 +7,23 @@ export async function settings(ctx: QueryCtx, offerId: string) {
     ?? { offerId, version: 0, mode: offerId === 'kissterra' ? 'strict' as const : 'manual' as const, webhookPartner: undefined, webhookKey: undefined };
 }
 
+// The submission owns the creative, even when an admin releases a mixed batch.
+// Publisher and advertiser revisions are independent version sequences.
+export async function releaseSettings(ctx: QueryCtx, offerId: string, jobId: string) {
+  const submission = await ctx.db.query('publisherSubmissions').withIndex('by_client_id_and_job_id',
+    q => q.eq('clientId', offerId).eq('jobId', jobId)).unique();
+  if (submission) {
+    const publisher = await ctx.db.query('publishers').withIndex('by_publisher_id',
+      q => q.eq('publisherId', submission.publisherId)).unique();
+    if (publisher?.clientId === offerId && publisher.approvalMode) {
+      return { mode: publisher.approvalMode, settingsVersion: publisher.approvalVersion ?? 0,
+        settingsPublisherId: publisher.publisherId };
+    }
+  }
+  const config = await settings(ctx, offerId);
+  return { mode: config.mode, settingsVersion: config.version, settingsPublisherId: undefined };
+}
+
 export function checkFor(ctx: QueryCtx, jobId: string, offerId: string) {
   return ctx.db.query('approvalChecks').withIndex('by_job_offer', q => q.eq('jobId', jobId).eq('offerId', offerId)).unique();
 }
@@ -20,11 +37,11 @@ export function publicCheck(row: Doc<'approvalChecks'> | null, compact = false) 
 
 export async function enqueueCheck(ctx: MutationCtx, stat: Doc<'reviewOfferStats'>, actor: string, now: number) {
   const { jobId, offerId } = stat;
-  const config = await settings(ctx, offerId);
+  const config = await releaseSettings(ctx, offerId, jobId);
   await log(ctx, { advertiser: offerId, publisher: stat.publisherId ?? undefined, actor, target: jobId,
     source: actor.startsWith('partner:') ? 'api' : 'dashboard', action: 'Released creative', status: 200 });
   if (config.mode === 'manual' || await checkFor(ctx, jobId, offerId)) return;
-  await ctx.db.insert('approvalChecks', { jobId, offerId, state: 'queued', mode: config.mode, settingsVersion: config.version,
+  await ctx.db.insert('approvalChecks', { jobId, offerId, state: 'queued', ...config,
     attempts: 0, due: now, updatedAt: now });
 }
 

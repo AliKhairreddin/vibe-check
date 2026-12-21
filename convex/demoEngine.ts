@@ -249,7 +249,7 @@ export function runDemoRequest(state: DemoState, role: DemoRole, path: string, m
     if (text(body.name, 100).length < 2) fail(400, 'Enter a publisher name.');
     const id = `demo-${nonce}`;
     const username = `${id}@demo.example`;
-    state.publishers.push({ publisherId: id, name: text(body.name, 100), username, status: 'invited', createdAt: now, inviteExpiresAt: now + 86400000 });
+    state.publishers.push({ publisherId: id, name: text(body.name, 100), username, status: 'invited', createdAt: now, inviteExpiresAt: now + 86400000, approvalMode: null, approvalVersion: 0 });
     note('Created a fictional publisher invitation. No invitation was sent.');
     return { publisher_id: id, username, invite_url: 'https://demo.example/invitation-simulated' };
   }

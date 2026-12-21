@@ -7,12 +7,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import advertiser_guidelines as guidelines, advertiser_verticals as verticals
 from .review_pipeline import storage, verification
 
+Mode = Literal['strict', 'balanced', 'manual']
+
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    mode: Literal['strict', 'balanced', 'manual']
+    mode: Mode
     expected_version: int = Field(ge=0)
     subscribe: bool | None = None
+
+
+class PublisherSettings(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    mode: Mode | None
+    expected_version: int = Field(ge=0)
 
 
 async def access(request: Request, client_id: str):
@@ -33,6 +41,8 @@ async def call(name, args, write=False):
     except Exception as exc:
         if 'Settings changed' in str(exc):
             raise HTTPException(409, 'Approval settings changed. Reload and try again.') from None
+        if 'Publisher unavailable' in str(exc):
+            raise HTTPException(404, 'Publisher unavailable.') from None
         if 'Configure a signed webhook' in str(exc):
             raise HTTPException(409, 'Configure a signed webhook first.') from None
         raise HTTPException(503, 'Automatic review service unavailable.') from None
@@ -92,6 +102,14 @@ def register(app):
                 key = request.state.api_principal
                 args.update(partnerId=key.partner_id, keyId=key.api_key_id)
         return await call('save', args, True)
+
+    @app.put(portal + '/publishers/{publisher_id}/approval-settings')
+    async def save_publisher(client_id: str, publisher_id: str, request: Request, payload: PublisherSettings):
+        offer, actor = await access(request, client_id)
+        return await call('savePublisher', {
+            'offerId': offer, 'publisherId': publisher_id, 'actor': actor['actor'],
+            'mode': payload.mode, 'expectedVersion': payload.expected_version,
+        }, True)
 
     @app.post(api + '/reviews/{job_id}/retry', status_code=202)
     @app.post(portal + '/reviews/{job_id}/retry', status_code=202)

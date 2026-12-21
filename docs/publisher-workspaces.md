@@ -13,6 +13,27 @@ Drive, Telegram, live scan, and admin upload tools remain under Digital Nudge
 operations at `https://admin.adchecked.com/publisher`. The ordinary publisher
 portal uses direct uploads at `https://app.adchecked.com/login`.
 
+## Publisher approval modes
+
+In **Automatic approvals**, advertisers set the default for their workspace.
+Under **Publisher overrides**, select Strict, Balanced or Manual for one team
+and save that row. Choose Default to follow the advertiser's current and future
+default again. A publisher cannot edit these settings. Each advertiser membership
+has its own setting, including memberships under one organization login.
+
+Private uploads receive the usual initial report. On release, the submission
+owner for that offer determines which mode applies, even for mixed batches
+released by an administrator. Unassigned reviews use the advertiser default.
+Strict automatically approves compliant creatives and rejects violations and
+unresolved concerns after verification. Balanced leaves unresolved concerns for
+the advertiser. Missing evidence or a failed check can still require attention.
+Manual skips verification. Advertisers can override decisions in **Review queue**.
+
+Changing modes does not start checks on previous manual releases or rewrite
+completed decisions. A running check rechecks its settings before saving.
+Switching to Manual stops the automatic decision. Webhook settings stay
+advertiser-wide.
+
 ## Initial commercial proposal
 
 | Plan | Monthly USD | Annual USD | Publisher teams | Reviews/month |
