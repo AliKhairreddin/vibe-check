@@ -458,9 +458,9 @@ const endpoints: Endpoint[] = [
   },
   {
     id: 'save-approval-settings', group: 'reviews-results', method: 'PUT', path: '/api/v1/advertisers/{client_id}/approval-settings',
-    title: 'Update approval settings', description: 'Choose strict, balanced or manual as the advertiser default. Publisher overrides and completed decisions stay unchanged.',
+    title: 'Update approval settings', description: 'Choose automatic, balanced or manual as the advertiser default. Publisher overrides and completed decisions stay unchanged.',
     scope: 'advertiser:manage:{client_id}', bodyEncoding: 'json', fields: [clientIdField, versionField,
-      { name: 'mode', label: 'Approval mode', location: 'json', required: true, placeholder: 'strict, balanced or manual' }],
+      { name: 'mode', label: 'Approval mode', location: 'json', required: true, placeholder: 'automatic, balanced or manual' }],
   },
   {
     id: 'advertiser-policy', group: 'reviews-results', method: 'GET', path: '/api/v1/advertisers/{client_id}/guidelines',

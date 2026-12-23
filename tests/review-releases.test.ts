@@ -525,21 +525,21 @@ test('released review text stays scoped to its offer and withheld evidence is un
 
 const approvalArgs = { jobId: 'creative', offerId: 'kissterra', token: 'worker' };
 const assessment = { model: 'fixture', result: 'green', rule: 'Savings', evidence: 'Terms', explanation: 'Checked', durationMs: 14 };
-async function releaseForVerification(mode = 'strict') {
+async function releaseForVerification(mode = 'automatic') {
   const f = fixture();
   const { ctx, add, releaseArgs } = f;
   const offerId = 'kissterra';
   await ctx.db.insert('offerProfiles', { offerId, enabled: true, officialGuidelines: 'Savings', version: 3, internalOverrides: [] });
   await ctx.db.insert('learningEvidence', { offerId, jobId: 'creative', guidelineVersion: 3, evidence: { media_type: 'copy_only' } });
   await add('creative', { hasCreative: false });
-  if (mode !== 'strict') await invoke(approval.save, ctx, { offerId, mode, actor: 'owner', api: false, expectedVersion: 0 });
+  if (mode !== 'automatic') await invoke(approval.save, ctx, { offerId, mode, actor: 'owner', api: false, expectedVersion: 0 });
   const args = { ...releaseArgs, offerIds: [offerId] };
   await invoke(release, ctx, args);
   await invoke(release, ctx, args);
   return f;
 }
 
-test('only new Kissterra releases default to strict and automatic decisions skip feedback learning', async () => {
+test('only new Kissterra releases default to automatic and automatic decisions skip feedback learning', async () => {
   const { ctx, tables } = await releaseForVerification();
   assert.equal((await invoke(approval.get, ctx, { offerId: 'acp' })).mode, 'manual');
   assert.equal(tables.approvalChecks.length, 1);
@@ -557,17 +557,42 @@ test('only new Kissterra releases default to strict and automatic decisions skip
   assert.equal(detail.review.verification.second.result, 'green');
   await invoke(decide, ctx, { clientId: 'kissterra', offerId: 'kissterra', jobId: 'creative', decision: 'disapproved', feedbackReason: 'business_decision' });
   assert.equal(tables.approvalChecks[0].state, 'overridden');
-  assert.equal(tables.clientReviewDecisionHistory[0].reviewer, 'AdChecked · strict');
+  assert.equal(tables.clientReviewDecisionHistory[0].reviewer, 'AdChecked · automatic');
 });
 
-test('strict rejects unresolved concerns, balanced asks and manual skips the queue', async () => {
-  for (const mode of ['manual', 'balanced', 'strict']) {
+test('automatic approves final yellow results, balanced asks and manual skips the queue', async () => {
+  for (const mode of ['manual', 'balanced', 'automatic']) {
     const { ctx, tables } = await releaseForVerification(mode);
     const job = await invoke(approval.claim, ctx, { token: 'worker' });
     if (mode === 'manual') { assert.equal(job, null); continue; }
     await invoke(approval.finish, ctx, { ...approvalArgs, second: { ...assessment, result: 'red' }, tie: { ...assessment, result: 'yellow' } });
-    assert.equal(tables.clientReviewDecisions?.[0]?.decision, mode === 'strict' ? 'disapproved' : undefined);
-    assert.equal(tables.approvalChecks[0].state, mode === 'strict' ? 'complete' : 'attention');
+    assert.equal(tables.clientReviewDecisions?.[0]?.decision, mode === 'automatic' ? 'approved' : undefined);
+    assert.equal(tables.approvalChecks[0].state, mode === 'automatic' ? 'complete' : 'attention');
+  }
+});
+
+test('old strict settings and API inputs resolve to Automatic for new reviews', async () => {
+  const { ctx, tables } = fixture();
+  const offerId = 'kissterra';
+  await ctx.db.insert('approvalSettings', { offerId, mode: 'strict', version: 3 });
+  assert.equal((await invoke(approval.get, ctx, { offerId })).mode, 'automatic');
+  const saved = await invoke(approval.save, ctx, { offerId, mode: 'strict', actor: 'owner', api: true, expectedVersion: 3 });
+  assert.equal(saved.mode, 'automatic');
+  assert.equal(tables.approvalSettings[0].mode, 'automatic');
+});
+
+test('a final confirmed red rejects in both modes and yellow requires the final check', async () => {
+  for (const mode of ['automatic', 'balanced']) {
+    const { ctx, tables } = await releaseForVerification(mode);
+    await invoke(approval.claim, ctx, { token: 'worker' });
+    const second = { ...assessment, result: 'yellow' };
+    await invoke(approval.finish, ctx, { ...approvalArgs, second });
+    assert.equal(tables.clientReviewDecisions, undefined);
+    assert.equal(tables.approvalChecks[0].state, 'retrying');
+    tables.approvalChecks[0].due = Date.now();
+    await invoke(approval.claim, ctx, { token: 'retry' });
+    await invoke(approval.finish, ctx, { ...approvalArgs, token: 'retry', second, tie: { ...assessment, result: 'red' } });
+    assert.equal(tables.clientReviewDecisions[0].decision, 'disapproved');
   }
 });
 
@@ -580,7 +605,7 @@ test('publisher approval settings are versioned per membership and cannot cross 
   assert.deepEqual(await invoke(approval.savePublisher, ctx, args), { approvalMode: 'manual', approvalVersion: 1 });
   assert.equal(tables.activityEvents[0].publisher, 'one');
   await assert.rejects(invoke(approval.savePublisher, ctx, { ...args, mode: null }), /Settings changed/);
-  assert.deepEqual(await invoke(approval.get, ctx, { offerId: 'kissterra' }), { mode: 'strict', version: 0, subscribed: false });
+  assert.deepEqual(await invoke(approval.get, ctx, { offerId: 'kissterra' }), { mode: 'automatic', version: 0, subscribed: false });
   for (const jobId of ['override', 'other', 'unowned']) {
     if (jobId !== 'unowned') await ctx.db.insert('publisherSubmissions', {
       clientId: 'kissterra', jobId, publisherId: jobId === 'override' ? 'one' : 'two',
@@ -597,10 +622,10 @@ test('a publisher edit supersedes in-flight verification even if both settings v
   await ctx.db.insert('publishers', { clientId: 'kissterra', publisherId: 'one', name: 'One' });
   await ctx.db.insert('publisherSubmissions', { clientId: 'kissterra', publisherId: 'one', jobId: 'creative' });
   await invoke(approval.claim, ctx, { token: 'worker' });
-  await invoke(approval.savePublisher, ctx, { ...publisher, mode: 'strict', expectedVersion: 0 });
+  await invoke(approval.savePublisher, ctx, { ...publisher, mode: 'automatic', expectedVersion: 0 });
   await invoke(approval.finish, ctx, { ...approvalArgs, second: assessment });
   assert.equal(tables.approvalChecks[0].state, 'queued');
-  assert.equal(tables.approvalChecks[0].mode, 'strict');
+  assert.equal(tables.approvalChecks[0].mode, 'automatic');
   assert.equal(tables.clientReviewDecisions, undefined);
   await invoke(approval.claim, ctx, { token: 'retry' });
   await invoke(approval.savePublisher, ctx, { ...publisher, mode: 'manual', expectedVersion: 1 });

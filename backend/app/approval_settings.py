@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import advertiser_guidelines as guidelines, advertiser_verticals as verticals
 from .review_pipeline import storage, verification
 
-Mode = Literal['strict', 'balanced', 'manual']
+Mode = Literal['automatic', 'strict', 'balanced', 'manual']
 
 
 class Settings(BaseModel):

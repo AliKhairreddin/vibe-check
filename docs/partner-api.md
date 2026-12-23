@@ -103,7 +103,7 @@ Every path below is relative to `/api/v1/advertisers/{client_id}`. Read the curr
 | Request | Behavior |
 | --- | --- |
 | `GET /approval-settings` | Returns the advertiser default `mode`, `version` and `subscribed`. |
-| `PUT /approval-settings` | Send `{"mode":"strict","expected_version":0}` if the current version is 0. Optionally include `subscribe` to enable or disable signed updates for this advertiser. Enabling requires a configured webhook and signing secret. |
+| `PUT /approval-settings` | Send `{"mode":"automatic","expected_version":0}` if the current version is 0. Optionally include `subscribe` to enable or disable signed updates for this advertiser. Enabling requires a configured webhook and signing secret. |
 | `GET /guidelines` | Read the current default policy. |
 | `PUT /guidelines` | Replace the policy using `official_guidelines`, `internal_overrides`, `enabled` and `expected_version`. Each rule has `override_id`, `title`, `guidance`, `rationale` and `enabled`. Preserve any rules you want to keep. |
 | `GET /verticals` | List categories, their versions and rules. The response uses camelCase field names. |
@@ -113,7 +113,7 @@ Every path below is relative to `/api/v1/advertisers/{client_id}`. Read the curr
 
 These settings control the advertiser default. Advertisers can configure [publisher overrides](publisher-workspaces.md#publisher-approval-modes) in their portal. Updating the default preserves those overrides.
 
-Kissterra starts in `strict` mode. Other advertisers start in `manual`. Strict and `balanced` start an independent check when a creative is released. It uses saved copy, sampled frames, text recognition and transcripts against current applicable guidelines. Disagreement, a yellow result or changed rules prompt a final review. Green approves, red rejects and unresolved policy concerns are rejected in Strict or left pending for a person in Balanced. Manual skips automatic decisions. A technical failure or incomplete evidence keeps the decision pending even in Strict. Temporary failures retry automatically. A manual override takes precedence. Completed decisions are unaffected by later settings changes.
+Kissterra starts in `automatic` mode. Other advertisers start in `manual`. `automatic` and `balanced` start an independent check when a creative is released. It uses saved copy, sampled frames, text recognition and transcripts against current applicable guidelines. Disagreement, a yellow result or changed rules prompt a final review. A verified green approves and a confirmed red rejects. A final yellow approves in Automatic and waits for a person in Balanced. The legacy input `strict` maps to `automatic` for settings and new checks. Historical checks retain their original mode. Manual skips automatic decisions. A technical failure or incomplete evidence keeps the decision pending even in Automatic. Temporary failures retry automatically. A manual override takes precedence. Completed decisions are unaffected by later settings changes.
 
 Read `GET /api/v1/reviews/{review_id}/approval?offer_id={client_id}` for the current decision. The initial colour remains in `overall_status`. The optional `verification` includes the mode and state (`queued`, `checking`, `retrying`, `failed`, `attention`, `complete`, `overridden` or `cancelled`). Authorized management keys also receive the policy versions, independent assessment (`second`) and final assessment when required (`tie`). When an override exists, use the top-level decision.
 

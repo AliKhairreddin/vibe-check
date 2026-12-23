@@ -1,5 +1,5 @@
 import { requestJson, type CreativeText, type OfferProfile, type ClientSession, type ClientReviewItem, type ClientReviewList, type OfferResult, type ReviewEvidenceFrame } from './api';
-export type ApprovalMode = 'manual' | 'balanced' | 'strict';
+export type ApprovalMode = 'manual' | 'balanced' | 'automatic';
 type PublisherApproval = { approvalMode: ApprovalMode | null; approvalVersion: number };
 export type Publisher = PublisherApproval & { managedLogin?: boolean; publisherId: string; name: string; username: string; status: 'invited' | 'active' | 'suspended'; createdAt: number; inviteExpiresAt: number | null };
 export type Invitation = { publisher_id: string; username: string; invite_url: string };

@@ -167,7 +167,7 @@ def test_release_verification_with_real_storage_and_scoped_api(monkeypatch):
             base = '/api/v1/advertisers/' + offer
             config = (await client.get(base + '/approval-settings')).json()
             assert config['mode'] == 'manual'
-            result = await client.put(base + '/approval-settings', json={'expected_version': config['version'], 'mode': 'strict'})
+            result = await client.put(base + '/approval-settings', json={'expected_version': config['version'], 'mode': 'automatic'})
             assert result.status_code == 200, result.text
             result = await client.put(base + '/guidelines', json={'official_guidelines': 'No guaranteed prices.',
                 'enabled': True, 'internal_overrides': [], 'expected_version': 1})
@@ -189,7 +189,7 @@ def test_release_verification_with_real_storage_and_scoped_api(monkeypatch):
             assert result['decision'] == 'approved' and result['verification']['baseVersion'] == 2
             assert storage.list_client_reviews(offer, offer)[0]['verification']['state'] == 'complete'
             limited = await client.get(url, params={'offer_id': offer}, headers={'Authorization': 'Bearer ' + reader['token']})
-            assert limited.json()['verification'] == {'mode': 'strict', 'state': 'complete', 'decision': 'approved'}
+            assert limited.json()['verification'] == {'mode': 'automatic', 'state': 'complete', 'decision': 'approved'}
             manual = await client.put(url, json={'offer_id': offer, 'decision': 'disapproved', 'feedback_reason': 'business_decision'})
             assert manual.json()['verification']['state'] == 'overridden'
             events = storage._convex_call('query', 'activity:list', {'advertiser': offer, 'start': 1, 'end': storage.now_ms()+5000})['events']

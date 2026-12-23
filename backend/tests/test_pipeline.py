@@ -1113,7 +1113,7 @@ def strict_report_payload(
             'creative':None,
             'ad_copy':None,
         },
-        'findings':findings or [],
+        'findings':[{'category': 'other', 'subject': '', **item} for item in findings or []],
         'applied_overrides':[],
         'safe_rewrite':{
             'ad_copy':'',
@@ -1187,8 +1187,13 @@ def test_strict_openrouter_report_derives_verdict_from_findings(
             'controlling_internal_rule_id':None,
         }],
     )))
-    assert report.overall_status == overall_status
-    assert len(report.findings) == 1
+    if severity == 'low':
+        assert report.overall_status == 'green'
+        assert report.findings == []
+        assert report.recommendations == ['Revise the claim.']
+    else:
+        assert report.overall_status == overall_status
+        assert len(report.findings) == 1
 
 
 def test_strict_openrouter_report_promotes_complete_severe_consequence_to_red():

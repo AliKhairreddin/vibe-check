@@ -31,7 +31,7 @@ async def test_blind_review_and_current_policy_tiebreaker(monkeypatch, first, se
     sent = []
     async def post(self, url, **kwargs):
         sent.append(kwargs['json'])
-        result = {'result': second, 'rule': 'Never guarantee savings.', 'explanation': 'Checked the copy.', 'evidence': 'Compare rates.'}
+        result = {'result': second, 'confidence': 'high', 'category': 'other', 'subject': '', 'rule': 'Never guarantee savings.', 'explanation': 'Checked the copy.', 'evidence': 'Compare rates.'}
         return httpx.Response(200, request=httpx.Request('POST', url), json={'choices': [
             {'message': {'content': json.dumps(result)}, 'finish_reason': 'stop'}], 'usage': {'cost': 0.0004}})
     monkeypatch.setenv('OPENROUTER_API_KEY', 'test')

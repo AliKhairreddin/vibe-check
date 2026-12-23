@@ -16,7 +16,7 @@ portal uses direct uploads at `https://app.adchecked.com/login`.
 ## Publisher approval modes
 
 In **Automatic approvals**, advertisers set the default for their workspace.
-Under **Publisher overrides**, select Strict, Balanced or Manual for one team
+Under **Publisher overrides**, select Automatic, Balanced or Manual for one team
 and save that row. Choose Default to follow the advertiser's current and future
 default again. A publisher cannot edit these settings. Each advertiser membership
 has its own setting, including memberships under one organization login.
@@ -24,8 +24,8 @@ has its own setting, including memberships under one organization login.
 Private uploads receive the usual initial report. On release, the submission
 owner for that offer determines which mode applies, even for mixed batches
 released by an administrator. Unassigned reviews use the advertiser default.
-Strict automatically approves compliant creatives and rejects violations and
-unresolved concerns after verification. Balanced leaves unresolved concerns for
+Automatic approves verified green and yellow results and rejects confirmed red
+results. Previous Strict settings now use Automatic. Balanced leaves yellow results for
 the advertiser. Missing evidence or a failed check can still require attention.
 Manual skips verification. Advertisers can override decisions in **Review queue**.
 

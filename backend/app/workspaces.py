@@ -533,7 +533,7 @@ def register(app):
         # This explicit projection deliberately omits internal overrides, policy
         # documents, other offers and processing metadata. Only original Drive
         # file links are included, using the same revocable share scope as media.
-        safe_report = {key: report.get(key) for key in ('offer_name', 'overall_status', 'summary', 'findings', 'source_results')}
+        safe_report = {key: report.get(key) for key in ('offer_name', 'overall_status', 'summary', 'findings', 'recommendations', 'source_results')}
         review = public_client_review(detail['review'])
         review['preview']['google_drive_url'] = shared_drive_url(detail)
         base = f'/api/public/shares/{token}/reviews/{job_id}'

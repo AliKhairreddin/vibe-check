@@ -1,3 +1,4 @@
+import { ReviewRecommendations } from '@/components/review-recommendations';
 import { MAX_BATCH_ITEMS } from '../../../shared/reviewLimits';
 import { ReviewMetric, DecisionLayerLine } from './review-metrics';
 import { PasswordInput } from '@/components/ui/password-input';
@@ -1502,6 +1503,7 @@ function ClientReviewDetail() {
         </Card>
         <ReviewVerification review={review} clientId={clientId} />
 
+        <ReviewRecommendations items={report.recommendations} />
         <CreativeTextPanel text={query.data.creative_text} />
 
         <Card>

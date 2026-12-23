@@ -196,6 +196,7 @@ export type OfferResult = {
     } | null;
   };
   findings: Finding[];
+  recommendations?: string[];
   applied_overrides?: AppliedPolicyOverride[];
   safe_rewrite: { ad_copy: string; onscreen_text: string[] };
   limitations: string[];
@@ -250,7 +251,7 @@ export type ClientReviewDecision = {
 export type Assessment = { result: 'green' | 'yellow' | 'red'; model: string; explanation: string; rule: string; evidence: string };
 export type Verification = {
   state: 'queued' | 'checking' | 'retrying' | 'attention' | 'failed' | 'complete' | 'overridden' | 'cancelled';
-  mode: 'strict' | 'balanced' | 'manual'; second?: Assessment; tie?: Assessment; baseVersion?: number; verticalVersion?: number;
+  mode: 'automatic' | 'strict' | 'balanced' | 'manual'; second?: Assessment; tie?: Assessment; baseVersion?: number; verticalVersion?: number;
   decision?: 'approved' | 'disapproved'; message?: string;
 };
 export type ClientReviewItem = {

@@ -33,7 +33,7 @@
       <article>
         <header>
           <h1 class="mb-3 text-3xl font-semibold tracking-tight sm:text-4xl">Kissterra creative approvals</h1>
-          <p>Kissterra starts in Strict mode. New releases are checked against your latest guidelines. You can review the evidence, update rules and override decisions in the portal or through the API.</p>
+          <p>Kissterra starts in Automatic mode. New releases are checked against your latest guidelines. You can review the evidence, update rules and override decisions in the portal or through the API.</p>
           <nav aria-label="On this page" class="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm underline underline-offset-4">
             <a href="#connect">Connect</a>
             <a href="#automatic">Automatic approvals</a>
@@ -55,12 +55,12 @@ curl --fail-with-body "$BASE/me" \
           <pre><code>ACCOUNT="$BASE/advertisers/kissterra"
 curl --fail-with-body "$ACCOUNT/approval-settings" \
   -H "Authorization: Bearer $ADCHECKED_API_KEY"</code></pre>
-          <p>For example, if the returned version is 0, enable Strict with this request.</p>
+          <p>For example, if the returned version is 0, enable Automatic with this request.</p>
           <pre><code>curl --fail-with-body -X PUT "$ACCOUNT/approval-settings" \
   -H "Authorization: Bearer $ADCHECKED_API_KEY" \
   -H 'Content-Type: application/json' \
-  --data '{"mode":"strict","expected_version":0}'</code></pre>
-          <p>Strict approves compliant creatives and rejects violations or policy concerns that remain unresolved after the final check. Balanced sends unresolved concerns to your team. Manual leaves each decision to you. Missing evidence or a technical failure keeps the decision pending in all modes.</p>
+  --data '{"mode":"automatic","expected_version":0}'</code></pre>
+          <p>Automatic approves verified green and yellow results and rejects confirmed red results. Balanced sends yellow results to your team. Manual leaves each decision to you. Missing evidence or a technical failure keeps the decision pending in all modes.</p>
           <p>Read <code>GET /advertisers/kissterra/guidelines</code> and save changes with PUT using <code>official_guidelines</code>, <code>internal_overrides</code>, <code>enabled</code> and <code>expected_version</code>. Read category rules at <code>GET /advertisers/kissterra/verticals</code>. See the <a class="underline" href="/api/v1/openapi.json">API schema</a> for all fields. After a version conflict, reload and reconcile your edits.</p>
           <p>Read the approval endpoint below for the current decision and verification details. To receive signed <code>approval.updated</code> events, configure a webhook and include <code>subscribe</code> set to true when saving the approval settings.</p>
         </section>

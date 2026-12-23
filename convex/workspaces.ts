@@ -1,3 +1,4 @@
+import { activeMode } from './approvalTypes.ts';
 import { MAX_BATCH_ITEMS } from '../shared/reviewLimits.ts';
 import { log } from './activity.ts';
 import { selectedVertical } from './verticals.ts';
@@ -50,7 +51,7 @@ export const listPublishers = query({
     const rows = await ctx.db.query('publishers').withIndex('by_client_id', q => q.eq('clientId', args.clientId)).take(1000);
     return rows.map(p => ({ publisherId: p.publisherId, name: p.name, username: p.username, status: p.status, createdAt: p.createdAt,
       inviteExpiresAt: p.inviteExpiresAt ?? null, managedLogin: p.organizationId === 'digital-nudge',
-      approvalMode: p.approvalMode ?? null, approvalVersion: p.approvalVersion ?? 0 }));
+      approvalMode: p.approvalMode ? activeMode(p.approvalMode) : null, approvalVersion: p.approvalVersion ?? 0 }));
   },
 });
 export const getPublisher = query({

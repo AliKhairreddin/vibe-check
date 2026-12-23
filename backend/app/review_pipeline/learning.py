@@ -164,7 +164,8 @@ def profile_from(data: dict) -> OfferProfile:
 
 def review_input(evidence: dict, profile: OfferProfile, lessons: list[dict]) -> dict:
     result = copy.deepcopy(evidence)
-    result['offer'] = {'offer_id': profile.offer_id, 'display_name': profile.display_name, 'guideline_version': profile.version}
+    result['offer'] = {'offer_id': profile.offer_id, 'display_name': profile.display_name,
+                       'guideline_version': profile.version, 'vertical': (evidence.get('offer') or {}).get('vertical')}
     result['policy_text'], result['policy_sources'] = build_policy_context('', profile)
     result['internal_overrides'] = build_internal_override_context(profile)
     result['partner_feedback_precedents'] = []

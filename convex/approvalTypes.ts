@@ -1,6 +1,12 @@
-import { v } from 'convex/values';
+import { v, type Infer } from 'convex/values';
 
-export const mode = v.union(v.literal('manual'), v.literal('balanced'), v.literal('strict'));
+export const mode = v.union(v.literal('manual'), v.literal('balanced'), v.literal('automatic'), v.literal('strict'));
+
+// Keep existing settings and old API clients working without rewriting completed checks.
+export function activeMode(value: Infer<typeof mode>) {
+  return value === 'strict' ? 'automatic' : value;
+}
+
 export const assessment = v.object({
   model: v.string(), result: v.union(v.literal('green'), v.literal('yellow'), v.literal('red')),
   explanation: v.string(), rule: v.string(), evidence: v.string(), durationMs: v.number(),

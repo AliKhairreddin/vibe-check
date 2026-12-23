@@ -1,10 +1,12 @@
+import { activeMode } from './approvalTypes.ts';
 import type { Doc } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server.js';
 import { log } from './activity.ts';
 
 export async function settings(ctx: QueryCtx, offerId: string) {
-  return await ctx.db.query('approvalSettings').withIndex('by_offer', q => q.eq('offerId', offerId)).unique()
-    ?? { offerId, version: 0, mode: offerId === 'kissterra' ? 'strict' as const : 'manual' as const, webhookPartner: undefined, webhookKey: undefined };
+  const row = await ctx.db.query('approvalSettings').withIndex('by_offer', q => q.eq('offerId', offerId)).unique()
+    ?? { offerId, version: 0, mode: offerId === 'kissterra' ? 'automatic' as const : 'manual' as const, webhookPartner: undefined, webhookKey: undefined };
+  return { ...row, mode: activeMode(row.mode) };
 }
 
 // The submission owns the creative, even when an admin releases a mixed batch.
@@ -16,7 +18,7 @@ export async function releaseSettings(ctx: QueryCtx, offerId: string, jobId: str
     const publisher = await ctx.db.query('publishers').withIndex('by_publisher_id',
       q => q.eq('publisherId', submission.publisherId)).unique();
     if (publisher?.clientId === offerId && publisher.approvalMode) {
-      return { mode: publisher.approvalMode, settingsVersion: publisher.approvalVersion ?? 0,
+      return { mode: activeMode(publisher.approvalMode), settingsVersion: publisher.approvalVersion ?? 0,
         settingsPublisherId: publisher.publisherId };
     }
   }

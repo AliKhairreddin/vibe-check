@@ -12,8 +12,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/
 import { Select } from './ui/select';
 
 const choices = [
-  { id: 'strict', name: 'Strict', icon: ShieldCheck, text: 'Automatically approve compliant creatives and reject violations. Reject any policy concern that remains unresolved after the final check.' },
-  { id: 'balanced', name: 'Balanced', icon: CircleHelp, text: 'Decide clear cases automatically. Send unresolved policy concerns to your team for a decision.' },
+  { id: 'automatic', name: 'Automatic', icon: ShieldCheck, text: 'Approve green and yellow results after verification. Reject confirmed red results.' },
+  { id: 'balanced', name: 'Balanced', icon: CircleHelp, text: 'Approve green and reject red after verification. Your team decides on yellow results.' },
   { id: 'manual', name: 'Manual', icon: UserRound, text: 'Your team approves or rejects each release using the initial AdChecked report.' },
 ] as const;
 type Settings = { mode: ApprovalMode; version: number; subscribed: boolean };
@@ -98,7 +98,7 @@ export function ApprovalSettingsPage() {
                 <input type="radio" name="approval-mode" className="mt-1 size-4 accent-primary" checked={selected.mode === id} onChange={() => { save.reset(); setDraft({ ...selected, mode: id }); }} />
               </label>)}
             </fieldset>
-            <p className="flex gap-2 text-xs leading-5 text-muted-foreground"><Clock3 className="mt-0.5 size-4 shrink-0" />In automatic modes, missing evidence or a service failure keeps the decision pending. Temporary errors retry automatically.</p>
+            <p className="flex gap-2 text-xs leading-5 text-muted-foreground"><Clock3 className="mt-0.5 size-4 shrink-0" />In Automatic and Balanced, incomplete evidence or a failed check keeps the decision pending. Temporary errors retry automatically.</p>
             {current?.subscribed && <label className="flex gap-2 text-sm"><input type="checkbox" checked={selected.subscribed} onChange={e => setDraft({ ...selected, subscribed: e.target.checked })} />Send decision updates to the connected API webhook</label>}
             {save.error && <div role="alert" className="text-sm text-destructive">{save.error.message} <Button variant="outline" onClick={() => { setDraft(undefined); save.reset(); void query.refetch(); }}>Reload</Button></div>}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
@@ -158,7 +158,7 @@ export function ReviewVerification({ review, clientId }: { review: ClientReviewI
     <CardContent className="grid gap-4 text-sm leading-6 wrap-anywhere">
       {[check.second, check.tie].map((item, i) => item && <div key={i} className="grid gap-1.5 border-t pt-3">
         <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{i ? 'Final check' : 'Independent review'}</span>
-          <Badge variant="secondary">{({ green: 'Compliant', yellow: 'Uncertain', red: 'Violation' })[item.result]}</Badge>
+          <Badge variant="secondary">{({ green: 'Compliant', yellow: 'Yellow', red: 'Confirmed violation' })[item.result]}</Badge>
           <span className="text-xs text-muted-foreground">{item.model === 'anthropic/claude-haiku-5.5' ? 'Claude Haiku 5.5' : item.model === 'openai/gpt-6.1-terra' ? 'GPT-6.1 Terra' : item.model}</span></div>
         <p>{item.explanation}</p><p className="text-muted-foreground"><strong>Rule</strong> · {item.rule}</p>
         <p className="text-muted-foreground"><strong>Evidence</strong> · {item.evidence}</p>

@@ -28,6 +28,9 @@ Inspect the attached frames for non-text visual elements that may matter to ad p
 people, objects, products, scenes, logos, badges, government-looking documents or seals,
 medical-looking settings, cash/check imagery, crashes, fire, illness, fear imagery, and layout context.
 
+Describe observable details only. Do not guess a person's identity, celebrity status, political office,
+employer, occupation or endorsement from resemblance, clothing, voice, a studio or presentation style.
+Distinguish visible official identifiers from generic uniforms or props. Never infer paid or AI actors.
 Use supplied OCR only as context. Do not duplicate text-only OCR findings as visual risks.
 For every attached frame, return one observation using the supplied filename and timestamp exactly.
 

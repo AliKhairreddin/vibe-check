@@ -1,3 +1,4 @@
+import { ReviewRecommendations } from '@/components/review-recommendations';
 import { MAX_BATCH_ITEMS } from '../../shared/reviewLimits';
 import { verticalLabel } from '../../convex/verticalCatalog';
 import { localStore } from '@/lib/browser-storage';
@@ -2994,6 +2995,8 @@ function ReportPage() {
           ) : null}
         </CardContent>
       </Card>
+
+      <ReviewRecommendations items={activeOffer.recommendations} />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>

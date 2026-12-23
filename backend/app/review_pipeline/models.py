@@ -155,7 +155,12 @@ class StrictLLMModel(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
 
-class LLMFinding(StrictLLMModel):
+class IssueBasis(StrictLLMModel):
+    category: Literal['public_figure', 'government_angle', 'profanity', 'monthly_minimum', 'discount_maximum', 'average_expenditure', 'actor_label', 'other']
+    subject: str = Field(max_length=160)
+
+
+class LLMFinding(IssueBasis):
     severity: Literal['low','medium','high']
     source: Literal['audio','onscreen_text','visual','ad_copy','policy']
     timestamp_start: str | None
@@ -214,6 +219,7 @@ class OfferComplianceResult(BaseModel):
     summary: str
     source_results: SourceResults = Field(default_factory=SourceResults)
     findings: list[Finding] = Field(default_factory=list)
+    recommendations: list[str] = Field(default_factory=list)
     applied_overrides: list[AppliedPolicyOverride] = Field(default_factory=list)
     safe_rewrite: SafeRewrite = Field(default_factory=SafeRewrite)
     limitations: list[str] = Field(default_factory=list)

@@ -77,7 +77,7 @@ def _finding_has_supported_consequence(
 ) -> bool:
     consequence = finding.enforcement_consequence
     basis = finding.consequence_policy_basis
-    if consequence == 'none' or not basis.strip():
+    if finding.confidence != 'high' or consequence == 'none' or not basis.strip():
         return False
     if not _basis_supports_consequence(basis, consequence):
         return False

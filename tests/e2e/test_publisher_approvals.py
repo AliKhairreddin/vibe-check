@@ -8,7 +8,7 @@ from app.review_pipeline import storage, verification
 from app.review_pipeline.models import JobStatus
 
 
-def test_one_publisher_uses_strict_inside_manual_advertiser(monkeypatch):
+def test_one_publisher_uses_automatic_inside_manual_advertiser(monkeypatch):
     monkeypatch.setenv('ACP_CLIENT_PASSWORD', 'fixture-password')
     monkeypatch.setenv('SESSION_SECRET', 'fixture-session')
     storage._convex_call('mutation', 'offers:upsert', {'offerId': 'acp', 'displayName': 'ACP',
@@ -42,8 +42,8 @@ def test_one_publisher_uses_strict_inside_manual_advertiser(monkeypatch):
             invitations = [(await client.post(publishers, json={'name': name})).json() for name in ('First', 'Second')]
             first, second = [invite['publisher_id'] for invite in invitations]
             path = f'{publishers}/{first}/approval-settings'
-            edit = {'mode': 'strict', 'expected_version': 0}
-            assert (await client.put(path, json=edit)).json() == {'approvalMode': 'strict', 'approvalVersion': 1}
+            edit = {'mode': 'automatic', 'expected_version': 0}
+            assert (await client.put(path, json=edit)).json() == {'approvalMode': 'automatic', 'approvalVersion': 1}
             assert (await client.put(path, json=edit)).status_code == 409
             assert (await client.get(base + '/approval-settings')).json()['mode'] == 'manual'
             for invite in invitations:
@@ -64,8 +64,8 @@ def test_one_publisher_uses_strict_inside_manual_advertiser(monkeypatch):
                     if owner == second:
                         assert all(not row.get('decision') and not row.get('verification') for row in rows)
                         continue
-                    assert all(row['verification']['mode'] == 'strict' for row in rows)
-                    assert [row['decision']['decision'] for row in rows] == ['approved', 'disapproved', 'disapproved']
+                    assert all(row['verification']['mode'] == 'automatic' for row in rows)
+                    assert [row['decision']['decision'] for row in rows] == ['approved', 'disapproved', 'approved']
                     storage.set_client_review_decision('acp', 'acp', jobs[1], 'approved', reviewer='human',
                                                        feedback_reason='business_decision')
                     assert review(jobs[1])['verification']['state'] == 'overridden'

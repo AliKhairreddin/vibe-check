@@ -10,6 +10,7 @@ from .language import first_han_script_field
 from .models import ComplianceReport, LLMComplianceResult
 from .openrouter_routing import provider_preferences
 from .prompts import SYSTEM_PROMPT, build_user_prompt
+from .review_standards import review_criteria, supports_red, treatment
 
 STATUS_ALIASES = {
     'green': 'green',
@@ -160,6 +161,7 @@ class ProviderResponseError(ComplianceResponseError):
 def _english_authored_field_issue(report: ComplianceReport) -> str | None:
     fields: list[tuple[str, Any]] = [
         ('summary', report.summary),
+        ('recommendations', report.recommendations),
         ('safe_rewrite.ad_copy', report.safe_rewrite.ad_copy),
         ('safe_rewrite.onscreen_text', report.safe_rewrite.onscreen_text),
         ('limitations', report.limitations),
@@ -569,6 +571,8 @@ def _finding_from_item(item: Any, default_status: str | None = None) -> dict[str
         return None
 
     return {
+        'category': str(item.get('category') or 'other'),
+        'subject': str(item.get('subject') or ''),
         'severity': _severity(_first_present(item, ('severity', 'risk', 'risk_level', 'riskLevel')), item_status),
         'source': _source(_first_present(item, ('source', 'channel', 'area', 'field', 'location', 'type'))),
         'timestamp_start': _optional_str(_first_present(item, ('timestamp_start', 'timestampStart', 'start', 'timestamp'))),
@@ -681,11 +685,12 @@ def _normalize_report(data: Any) -> dict[str, Any]:
     }
 
 
-def parse_report_json(text:str)->ComplianceReport:
-    report=ComplianceReport.model_validate(_normalize_report(_load_json(text)))
+def parse_report_json(text: str, evidence: dict | None = None) -> ComplianceReport:
+    payload = _normalize_report(_load_json(text))
+    report = ComplianceReport.model_validate(payload)
     return normalize_report_semantics(
-        report,
-        preserve_unsubstantiated_review=True,
+        report, preserve_unsubstantiated_review=not report.findings,
+        bases=payload['findings'], evidence=evidence,
     )
 
 
@@ -701,6 +706,8 @@ def normalize_report_semantics(
     report:ComplianceReport,
     *,
     preserve_unsubstantiated_review:bool=False,
+    bases: list[dict] | None = None,
+    evidence: dict | None = None,
 )->ComplianceReport:
     """Derive verdict relationships in code instead of trusting the model.
 
@@ -710,10 +717,33 @@ def normalize_report_semantics(
     source colors internally consistent before the offer-specific backend guard
     verifies whether any claimed severe consequence is actually supported.
     """
-    changed=False
-    for finding in report.findings:
+    changed = False
+    evidence = evidence or {}
+    criteria = evidence.get('review_criteria', {})
+    retained = []
+    removed_sources = set()
+    for index, finding in enumerate(report.findings):
+        basis = bases[index] if bases else {}
+        category = basis.get('category', 'other')
+        try:
+            action = treatment(category, basis.get('subject', ''),
+                               finding.confidence, finding.evidence, finding.policy_reason,
+                               evidence, criteria)
+        except ValueError as exc:
+            raise ComplianceResponseError(str(exc)) from exc
+        if action != 'keep' or finding.severity == 'low':
+            suggestion = finding.suggested_fix.strip()
+            if action == 'recommend' and category == 'average_expenditure':
+                suggestion = 'Consider adding the current average expenditure alongside the monthly rate.'
+            if action != 'omit' and suggestion and suggestion not in report.recommendations:
+                report.recommendations.append(suggestion)
+            if action != 'keep':
+                removed_sources.add('ad_copy' if finding.source == 'ad_copy' else 'creative')
+            continue
+        retained.append(finding)
         has_complete_consequence=(
-            finding.enforcement_consequence != 'none'
+            supports_red(category, finding.confidence, criteria)
+            and finding.enforcement_consequence != 'none'
             and bool(finding.consequence_policy_basis.strip())
         )
         if has_complete_consequence:
@@ -734,6 +764,11 @@ def normalize_report_semantics(
             finding.controlling_internal_rule_id=None
             changed=True
 
+    report.findings = retained
+    if removed_sources:
+        # A discarded claim can also be repeated in summaries and proposed rewrites.
+        report.safe_rewrite.ad_copy = ''
+        report.safe_rewrite.onscreen_text = []
     source_results=(
         report.source_results.creative,
         report.source_results.ad_copy,
@@ -757,7 +792,7 @@ def normalize_report_semantics(
         )
     ):
         expected_status='yellow'
-    if report.overall_status != expected_status:
+    if removed_sources or report.overall_status != expected_status:
         report.overall_status=expected_status
         report.summary={
             'green':'No effective-policy issue was supported by the returned findings.',
@@ -783,7 +818,7 @@ def normalize_report_semantics(
             and source_result.status != 'green'
         ):
             expected_source_status='yellow'
-        if source_result.status == expected_source_status:
+        if source_name not in removed_sources and source_result.status == expected_source_status:
             continue
         source_result.status=expected_source_status
         source_result.summary={
@@ -798,7 +833,7 @@ def normalize_report_semantics(
     return report
 
 
-def parse_strict_report_json(text:str)->ComplianceReport:
+def parse_strict_report_json(text: str, evidence: dict | None = None) -> ComplianceReport:
     try:
         payload=json.loads(text)
         result=LLMComplianceResult.model_validate(payload)
@@ -806,8 +841,9 @@ def parse_strict_report_json(text:str)->ComplianceReport:
         raise ComplianceResponseError(
             f'The policy reviewer returned an invalid structured result: {exc}'
         ) from exc
-    report=ComplianceReport.model_validate(result.model_dump())
-    return _require_english_authored_fields(normalize_report_semantics(report))
+    data = result.model_dump()
+    report = ComplianceReport.model_validate(data)
+    return _require_english_authored_fields(normalize_report_semantics(report, bases=data['findings'], evidence=evidence))
 
 
 async def review_with_openrouter(evidence:dict, model:str|None=None)->ComplianceReport:
@@ -816,6 +852,9 @@ async def review_with_openrouter(evidence:dict, model:str|None=None)->Compliance
         raise RuntimeError('OPENROUTER_API_KEY is required for policy review.')
 
     selected_model=model or os.getenv('OPENROUTER_MODEL','deepseek/deepseek-v4-flash')
+    offer = evidence.get('offer', {})
+    evidence = {**evidence, 'review_criteria': review_criteria(
+        offer.get('offer_id'), offer.get('vertical'), evidence.get('internal_overrides', []))}
     messages=[
         {'role':'system','content':SYSTEM_PROMPT},
         {'role':'user','content':build_user_prompt(evidence)},
@@ -951,7 +990,7 @@ async def review_with_openrouter(evidence:dict, model:str|None=None)->Compliance
             else:
                 last_content=content
                 try:
-                    return parse_strict_report_json(content)
+                    return parse_strict_report_json(content, evidence)
                 except ComplianceResponseError as exc:
                     last_error=exc
                     logger.warning(
@@ -975,8 +1014,8 @@ async def review_with_openrouter(evidence:dict, model:str|None=None)->Compliance
                             f'or verdict rules: {last_error}. Return the complete corrected JSON '
                             'object only, with every model-authored narrative field in English. '
                             'Preserve only direct evidence quotes and exact policy excerpts in '
-                            'their original language. Green must have zero findings. Yellow must include low '
-                            'or medium findings. Red must include a high finding tied to an '
+                            'their original language. Green can include low recommendations only. Yellow must '
+                            'include a medium finding. Red requires a high-confidence high finding tied to an '
                             'explicitly critical enforcement consequence in the supplied policy, '
                             'including its enforcement_consequence, exact consequence_policy_basis, '
                             'and controlling_internal_rule_id fields.'
@@ -987,7 +1026,7 @@ async def review_with_openrouter(evidence:dict, model:str|None=None)->Compliance
 
     if last_content is not None:
         try:
-            repaired=parse_report_json(last_content)
+            repaired=parse_report_json(last_content, evidence)
             _require_english_authored_fields(repaired)
         except (ComplianceResponseError, json.JSONDecodeError, TypeError, ValidationError, ValueError):
             pass

@@ -31,7 +31,7 @@ The system is intentionally hybrid:
 - Produces strict JSON reports with separate creative and ad-copy results.
 - Evaluates one evidence bundle against every active offer with saved guidelines; inactive or unconfigured offers remain visible as N/A.
 - Applies offer-scoped current internal rules above source guidelines on exact conflicts, while recording every permitted exception that changes a run decision.
-- Uses a three-level action model: green for ready-to-run results, yellow for routine fixes or review, and red only when a deterministic server guard verifies an approved severe consequence in the controlling effective policy.
+- Uses a three-level action model: green for ready-to-run results including optional recommendations, yellow for routine fixes or review, and red only when a deterministic server guard verifies an approved severe consequence in the controlling effective policy.
 - Handles files up to 400 MB through retryable 8 MB chunks.
 - Admits up to ten browser uploads at once and processes production review jobs with five workers (configurable from one to eight).
 - Persists batches, job state, report JSON, and source metadata in Convex.
@@ -295,6 +295,10 @@ Document imports are drafts, never automatic saves. Files are limited to 10 MB, 
 
 
 ### Advertiser decisions and creative downloads
+
+Automatic approves verified green and final yellow results and rejects confirmed red results. Balanced leaves final yellow results for the advertiser. Manual skips automated decisions. A first yellow triggers independent verification and arbitration. Missing evidence or an unavailable reviewer leaves the decision pending. The old Strict setting is accepted as an alias for Automatic on new checks. Completed decisions keep their original mode and outcome.
+
+New reports keep optional advice in `recommendations`, separate from findings. The review and verification passes use the same evidence standards. Named public figures require high confidence and corroboration from the creative itself. The backend checks tagged monthly price and discount comparisons against the selected policy’s recognized limits. Specific enabled team exceptions take priority over general restrictions for the same issue, including Kissterra’s advisory monthly expenditure and testimonial disclosures. Advertiser source documents and historical reports remain unchanged.
 
 Yellow (needs review) creatives accept Approve or Disapprove immediately. Decisions that override a red or green recommendation open a focused feedback panel. Saving shows progress per creative; failures remain next to the action, retain the feedback, and allow a retry. Existing decisions and automated assessments remain separate.
 

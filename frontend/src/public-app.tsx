@@ -1,3 +1,4 @@
+import { ReviewRecommendations } from '@/components/review-recommendations';
 import { PasswordInput } from '@/components/ui/password-input';
 import { CreativeDownloadButton } from './components/creative-download';
 import { CreativeTextPanel } from './components/creative-text';
@@ -63,6 +64,7 @@ function SharedCreative({ token, jobId }: { token: string; jobId: string }) {
       <div className="flex min-w-0 flex-col items-start gap-3">
         <div className="flex flex-wrap items-center gap-2"><Badge variant="outline">AI recommendation: {review.ai_status === 'green' ? 'Ready' : review.ai_status === 'red' ? 'On hold' : 'Needs review'}</Badge><span className="text-xs text-muted-foreground">{report.findings.length} finding{report.findings.length === 1 ? '' : 's'}</span></div>
         <p className="wrap-anywhere text-sm leading-7">{report.summary}</p>
+        <ReviewRecommendations items={report.recommendations} />
         <div className="w-full rounded-lg bg-muted/40 px-3 py-2.5"><p className="text-xs font-medium">{review.decision ? `Advertiser decision: ${review.decision.decision}` : 'Awaiting advertiser decision'}</p>{review.decision?.feedback_note ? <p className="mt-1 whitespace-pre-wrap wrap-anywhere text-sm leading-6 text-muted-foreground">{review.decision.feedback_note}</p> : null}</div>
         {report.findings.length || frames.length ? <Button variant="outline" size="sm" aria-expanded={expanded} aria-controls={detailsId} className="mt-auto" onClick={() => setExpanded(value => !value)}>{expanded ? <ChevronUp /> : <ChevronDown />}{expanded ? 'Hide details' : report.findings.length ? `View findings (${report.findings.length})` : 'View evidence'}</Button> : null}
       </div>

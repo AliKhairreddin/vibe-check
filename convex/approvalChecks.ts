@@ -1,7 +1,7 @@
 import { ConvexError, v } from 'convex/values';
 import { mutation, query, type QueryCtx, type MutationCtx } from './_generated/server.js';
 import type { Doc } from './_generated/dataModel';
-import { assessment, mode } from './approvalTypes.ts';
+import { activeMode, assessment, mode } from './approvalTypes.ts';
 import { authorizedWebhook, checkFor, releaseSettings, settings } from './approvalState.ts';
 import { authorize, log } from './activity.ts';
 import { publicProfile } from './offers.ts';
@@ -28,7 +28,8 @@ export const save = mutation({
     partnerId: v.optional(v.string()), keyId: v.optional(v.string()) }, returns: configResult,
   handler: async (ctx, args) => {
     authorize(args.secret);
-    const { offerId, mode } = args;
+    const { offerId } = args;
+    const mode = activeMode(args.mode);
     const row = await settings(ctx, offerId);
     if (args.expectedVersion !== row.version) throw new ConvexError('Settings changed');
     if (args.subscribe && (!args.partnerId || !args.keyId || !await authorizedWebhook(ctx, offerId, args.partnerId, args.keyId))) {
@@ -51,12 +52,13 @@ export const savePublisher = mutation({
   returns: v.object({ approvalMode: v.union(mode, v.null()), approvalVersion: v.number() }),
   handler: async (ctx, args) => {
     authorize(args.secret);
-    const { offerId, publisherId, mode: approvalMode } = args;
+    const { offerId, publisherId } = args;
+    const approvalMode = args.mode && activeMode(args.mode);
     const publisher = await ctx.db.query('publishers').withIndex('by_publisher_id', q => q.eq('publisherId', publisherId)).unique();
     if (!publisher || publisher.clientId !== offerId) throw new ConvexError('Publisher unavailable');
     const version = publisher.approvalVersion ?? 0;
     if (args.expectedVersion !== version) throw new ConvexError('Settings changed');
-    if ((publisher.approvalMode ?? null) === approvalMode) return { approvalMode, approvalVersion: version };
+    if ((publisher.approvalMode ? activeMode(publisher.approvalMode) : null) === approvalMode) return { approvalMode, approvalVersion: version };
     const approvalVersion = version + 1;
     await ctx.db.patch(publisher._id, { approvalMode: approvalMode ?? undefined, approvalVersion });
     await log(ctx, { advertiser: offerId, publisher: publisherId, actor: args.actor, source: 'dashboard',
@@ -160,7 +162,7 @@ export const finish = mutation({
     }
     const { config, baseVersion, verticalVersion, first, stat } = active;
     const release = { token: undefined, updatedAt: now };
-    if (config.settingsPublisherId !== row.settingsPublisherId || config.settingsVersion !== row.settingsVersion ||
+    if (config.mode !== row.mode || config.settingsPublisherId !== row.settingsPublisherId || config.settingsVersion !== row.settingsVersion ||
         baseVersion !== row.baseVersion || verticalVersion !== row.verticalVersion) {
       await ctx.db.patch(row._id, { ...release, ...config, state: 'queued', due: now, attempts: 0 });
       return null;
@@ -173,10 +175,10 @@ export const finish = mutation({
       return null;
     }
     const final = tie ?? second;
-    const decision = final.result === 'green' ? 'approved' as const
-      : final.result === 'red' || config.mode === 'strict' ? 'disapproved' as const : undefined;
+    const decision = final.result === 'red' ? 'disapproved' as const
+      : final.result === 'green' || config.mode === 'automatic' ? 'approved' as const : undefined;
     const message = final.result === 'yellow'
-      ? decision ? 'Strict mode rejected an unresolved policy concern.' : 'An advertiser decision is needed.'
+      ? decision ? 'Approved with a yellow result after the final check.' : 'An advertiser decision is needed.'
       : final.explanation;
     if (decision) {
       await recordAdvertiserDecision(ctx, { jobId, offerId, clientId: offerId, decision, reviewer: 'AdChecked · ' + config.mode }, baseVersion);
