@@ -134,7 +134,7 @@ async def test_independent_review_and_arbiter_use_same_guards(monkeypatch, categ
 
     async def post(self, url, **kwargs):
         calls.append(kwargs['json']['model'])
-        result = {'result': 'red', 'rule': 'No official agency seals.', 'explanation': 'Observed violation.',
+        result = {'result': 'red', 'rule_id': 'P3', 'explanation': 'Observed violation.',
                   'evidence': observation, 'category': category, 'subject': subject, 'confidence': confidence}
         return httpx.Response(200, request=httpx.Request('POST', url), json={'choices': [
             {'message': {'content': json.dumps(result)}, 'finish_reason': 'stop'}]})
@@ -144,6 +144,8 @@ async def test_independent_review_and_arbiter_use_same_guards(monkeypatch, categ
     result = await verification.verify(item)
     assert calls == [verification.REVIEWER, verification.ARBITER]
     assert result['second']['result'] == result['tie']['result'] == expected
+    if expected != 'green':
+        assert result['tie']['rule'] == 'No official agency seals.'
     assert 'recheck' not in result['second'] and 'recheck' not in result['tie']
 
 

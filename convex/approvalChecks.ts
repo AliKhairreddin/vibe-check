@@ -103,6 +103,11 @@ async function current(ctx: QueryCtx, row: Doc<'approvalChecks'>) {
     first: stat.resultStatus === 'green' || stat.resultStatus === 'red' ? stat.resultStatus : 'yellow' };
 }
 
+function sameRevision(row: Doc<'approvalChecks'>, { config, baseVersion, verticalVersion }: NonNullable<Awaited<ReturnType<typeof current>>>) {
+  return config.mode === row.mode && config.settingsPublisherId === row.settingsPublisherId &&
+    config.settingsVersion === row.settingsVersion && baseVersion === row.baseVersion && verticalVersion === row.verticalVersion;
+}
+
 async function stop(ctx: MutationCtx, row: Doc<'approvalChecks'>, state: 'failed' | 'cancelled', message: string) {
   await ctx.db.patch(row._id, { state, token: undefined, due: undefined, message, updatedAt: Date.now() });
   await log(ctx, { advertiser: row.offerId, actor: 'AdChecked', source: 'automation', target: row.jobId,
@@ -137,9 +142,12 @@ export const claim = mutation({
     const frames = await Promise.all((media?.frames ?? []).map(async f => ({
       timestamp: f.timestamp ?? null, url: await ctx.storage.getUrl(f.storageId),
     })));
-    await ctx.db.patch(row._id, { state: 'checking', attempts: row.attempts + 1, token: args.token, due: now + 300000,
+    // Continue only the unfinished arbitration for this release and policy.
+    // An explicit retry starts a fresh review, including after a deployment.
+    const resumeSecond = row.state === 'retrying' && sameRevision(row, active) ? row.second : undefined;
+    await ctx.db.patch(row._id, { state: 'checking', second: resumeSecond, attempts: row.attempts + 1, token: args.token, due: now + 300000,
       updatedAt: now, ...config, message: undefined, baseVersion, verticalVersion });
-    return { offerId, jobId, first, evidence, frames, base: publicProfile(base), policy, verticalVersion,
+    return { offerId, jobId, first, evidence, frames, base: publicProfile(base), policy, verticalVersion, resumeSecond,
       original: { result: first, summary: report.summary ?? '', findings: report.findings ?? [],
         baseVersion: report.guideline_version ?? snapshot?.guidelineVersion ?? 0, verticalVersion: report.vertical_policy_version ?? 0 } };
   },
@@ -160,17 +168,16 @@ export const finish = mutation({
       await stop(ctx, row, 'cancelled', 'Automatic review no longer applicable');
       return null;
     }
-    const { config, baseVersion, verticalVersion, first, stat } = active;
+    const { config, baseVersion, first, stat } = active;
     const release = { token: undefined, updatedAt: now };
-    if (config.mode !== row.mode || config.settingsPublisherId !== row.settingsPublisherId || config.settingsVersion !== row.settingsVersion ||
-        baseVersion !== row.baseVersion || verticalVersion !== row.verticalVersion) {
-      await ctx.db.patch(row._id, { ...release, ...config, state: 'queued', due: now, attempts: 0 });
+    if (!sameRevision(row, active)) {
+      await ctx.db.patch(row._id, { ...release, ...config, state: 'queued', second: undefined, due: now, attempts: 0 });
       return null;
     }
-    if (args.error || !second || (!tie && (second.result !== first || first === 'yellow'))) {
+    if (args.error || !second || (!tie && (row.second || second.result !== first || first === 'yellow'))) {
       const message = args.error || 'Incomplete model response';
       if (row.attempts >= 5 || args.permanent) await stop(ctx, row, 'failed', message);
-      else await ctx.db.patch(row._id, { ...release, state: 'retrying', message,
+      else await ctx.db.patch(row._id, { ...release, state: 'retrying', message, second: second ?? row.second,
         due: now + Math.max(args.retryAfter ?? 0, 15000 * 2 ** (row.attempts - 1)) });
       return null;
     }
@@ -198,7 +205,7 @@ export const retry = mutation({
     authorize(args.secret);
     const row = await checkFor(ctx, args.jobId, args.offerId);
     if (!row || row.state !== 'failed' || !await current(ctx, row)) return false;
-    await ctx.db.patch(row._id, { state: 'queued', due: Date.now(), updatedAt: Date.now(), attempts: 0, message: undefined });
+    await ctx.db.patch(row._id, { state: 'queued', due: Date.now(), updatedAt: Date.now(), attempts: 0, message: undefined, second: undefined });
     await log(ctx, { actor: args.actor, advertiser: args.offerId, source: args.api ? 'api' : 'dashboard',
       status: 202, target: args.jobId, action: 'Retried automatic review' });
     return true;

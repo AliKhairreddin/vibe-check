@@ -596,6 +596,31 @@ test('a final confirmed red rejects in both modes and yellow requires the final 
   }
 });
 
+test('a failed final review resumes only under the same policy and still requires arbitration', async () => {
+  for (const change of ['none', 'policy', 'mode']) {
+    const { ctx, tables } = await releaseForVerification();
+    await invoke(approval.claim, ctx, { token: 'worker' });
+    const now = Date.now();
+    await invoke(approval.finish, ctx, { ...approvalArgs, second: assessment, error: 'Final review failed (HTTP 429)', retryAfter: 75000 });
+    const check = tables.approvalChecks[0];
+    assert.equal(check.state, 'retrying');
+    assert.ok(check.due >= now + 75000);
+    assert.equal(tables.clientReviewDecisions, undefined);
+    if (change === 'policy') tables.offerProfiles[0].version++;
+    if (change === 'mode') await invoke(approval.save, ctx, { offerId: 'kissterra', mode: 'balanced', actor: 'owner', api: false, expectedVersion: 0 });
+    check.due = Date.now();
+    const retry = await invoke(approval.claim, ctx, { token: 'retry' });
+    assert.deepEqual(retry.resumeSecond, change === 'none' ? assessment : undefined);
+    if (change !== 'none') continue;
+    await invoke(approval.finish, ctx, { ...approvalArgs, token: 'retry', second: assessment });
+    assert.equal(tables.clientReviewDecisions, undefined);
+    check.due = Date.now();
+    await invoke(approval.claim, ctx, { token: 'last' });
+    await invoke(approval.finish, ctx, { ...approvalArgs, token: 'last', second: assessment, tie: { ...assessment, result: 'yellow' } });
+    assert.equal(tables.clientReviewDecisions[0].decision, 'approved');
+  }
+});
+
 test('publisher approval settings are versioned per membership and cannot cross advertisers', async () => {
   const { ctx, tables, add } = fixture();
   const args = { offerId: 'kissterra', publisherId: 'one', expectedVersion: 0, actor: 'advertiser', mode: 'manual' };

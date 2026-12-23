@@ -43,9 +43,11 @@ despite adequate evidence. Red requires a high-confidence, directly observed vio
 rule specifically prohibits or requires rejecting. Honor explicit severity limits and yellow or comment-only
 instructions. An advisory disclaimer or formatting concern can never justify rejection. A previous red
 is not evidence. Use insufficient for missing or unreadable evidence that prevents a decision.
-Never treat missing evidence as a violation or proof of compliance. Quote the applicable policy verbatim in rule
-and give a concrete observation, with timestamp when available, in evidence. For green, cite a relevant rule or
-use 'No applicable restriction'. Write a short explanation in English for the advertiser. Keep each field under
+Never treat missing evidence as a violation or proof of compliance. Set rule_id to the single passage key
+(e.g. P12) from current_policy.guidelines or an enabled rule's guidance that directly supports the finding.
+Use the key even if the passage has its own numbering. The server supplies its exact text. For green you
+may use "none" if no restriction applies. Use "none" for insufficient. Give a concrete observation, with
+timestamp when available, in evidence. Write a short explanation in English for the advertiser. Keep each field under
 600 characters. Do not reveal private analysis or invent facts. For green or insufficient use category other
 and an empty subject.\n""" + REVIEW_STANDARDS
 
@@ -55,12 +57,47 @@ class Assessment(IssueBasis):
     result: Literal['green', 'yellow', 'red', 'insufficient']
     confidence: Literal['low', 'medium', 'high']
     explanation: str
-    rule: str
+    rule_id: str
     evidence: str
+
+
+# Keep the wire schema portable across both routes. Validate the subject
+# length locally with the original Assessment model on every response.
+ASSESSMENT_SCHEMA = Assessment.model_json_schema()
+ASSESSMENT_SCHEMA['properties']['subject'].pop('maxLength', None)
 
 
 class Incomplete(Exception):
     pass
+
+
+class InvalidAssessment(Exception):
+    """Only fixed, non-sensitive failure descriptions may reach the review queue."""
+
+
+def indexed_policy(policy):
+    # Only the current, composed policy can supply citations. Preserve each
+    # rule's title and scope, but never use model-authored prose as a quote.
+    passages = {}
+
+    def index(text):
+        section = {}
+        for line in text.splitlines():
+            line = line.strip()
+            while line:
+                end = len(line)
+                if end > 1200:
+                    end = line.rfind(' ', 600, 1201)
+                    if end < 0:
+                        end = 1200
+                key = f'P{len(passages) + 1}'
+                section[key] = passages[key] = line[:end]
+                line = line[end:].lstrip()
+        return section
+
+    indexed = {**policy, 'guidelines': index(policy['guidelines']),
+               'rules': [{**r, 'guidance': index(r['guidance'])} for r in policy['rules']]}
+    return indexed, passages
 
 
 def policy_for(job):
@@ -127,7 +164,8 @@ async def frame_content(client, frames):
 async def assess(client, model, policy, evidence, images, previous=None):
     endpoint, token_limit = ROUTES[model]
     instruction = INSTRUCTIONS
-    data = {'current_policy': policy, 'creative': evidence}
+    indexed, passages = indexed_policy(policy)
+    data = {'current_policy': indexed, 'creative': evidence}
     if previous:
         instruction += """ Resolve the disagreement or uncertainty by checking the two reports against the original
 evidence. Discard obsolete restrictions. The current policy controls even if the initial policy was different."""
@@ -141,42 +179,70 @@ evidence. Discard obsolete restrictions. The current policy controls even if the
               'reasoning': {'effort': 'high', 'exclude': True}, token_limit: 6000,
               'messages': [{'role': 'system', 'content': instruction}, {'role': 'user', 'content': content}],
               'response_format': {'type': 'json_schema', 'json_schema': {
-                  'name': 'advertiser_review', 'strict': True, 'schema': Assessment.model_json_schema()}}})
+                  'name': 'advertiser_review', 'strict': True, 'schema': ASSESSMENT_SCHEMA}}})
     response.raise_for_status()
-    body = response.json()
-    choice = body['choices'][0]
-    if choice.get('finish_reason') != 'stop':
-        raise ValueError('Incomplete response')
-    result = Assessment.model_validate_json(choice['message']['content'])
+    try:
+        body = response.json()
+        choice = (body.get('choices') or [{}])[0]
+        error = body.get('error') or choice.get('error')
+        if error or choice.get('finish_reason') == 'error':
+            code = error.get('code') if isinstance(error, dict) else None
+            detail = f' {code}' if isinstance(code, int) and 400 <= code < 600 else ''
+            raise InvalidAssessment('provider returned an error' + detail)
+        finish = choice.get('finish_reason')
+        if finish == 'length':
+            raise InvalidAssessment('response reached the token limit')
+        if finish != 'stop':
+            raise InvalidAssessment('response was incomplete')
+        result = Assessment.model_validate_json(choice['message']['content'])
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise InvalidAssessment('invalid structured response') from exc
     if result.result == 'insufficient':
         raise Incomplete('Evidence insufficient for a decision')
-    if any(not value or len(value) > 1200 for value in [result.rule, result.explanation, result.evidence]):
-        raise ValueError('Invalid assessment')
-    if result.result != 'green' or result.rule != 'No applicable restriction':
-        quote = ' '.join(result.rule.strip('“”"').split()).casefold()
-        rules = [policy['guidelines'], *(r['guidance'] for r in policy['rules'])]
-        if not quote or not any(quote in ' '.join(text.split()).casefold() for text in rules):
-            raise ValueError('Unknown policy citation')
+    if any(not value or len(value) > 1200 for value in [result.explanation, result.evidence]):
+        raise InvalidAssessment('empty or oversized explanation or evidence')
+    rule = passages.get(result.rule_id)
+    if result.result == 'green' and result.rule_id == 'none':
+        rule = 'No applicable restriction'
+    if not rule:
+        raise InvalidAssessment('unknown policy citation')
     recheck = False
     if result.result in {'red', 'yellow'}:
-        action = treatment(result.category, result.subject, result.confidence, result.evidence,
-                           result.explanation, evidence, policy['review_criteria'])
+        try:
+            action = treatment(result.category, result.subject, result.confidence, result.evidence,
+                               result.explanation, evidence, policy['review_criteria'])
+        except ValueError as exc:
+            raise InvalidAssessment('invalid numeric claim') from exc
         if action != 'keep':
             # A rejected rationale cannot justify a decision on another issue.
             # Have the arbiter independently check for remaining issues.
             recheck = True
             result.result = 'green'
-            result.rule = 'No applicable restriction'
+            rule = 'No applicable restriction'
             result.evidence = 'No supported violation in the cited evidence.'
             result.explanation = ('The proposed disclosure is optional.' if action == 'recommend'
                                   else 'The cited evidence does not establish a violation.')
         elif result.result == 'red' and not supports_red(result.category, result.confidence, policy['review_criteria']):
             result.result = 'yellow'
     cost = (body.get('usage') or {}).get('cost')
-    return {**result.model_dump(include={'result', 'rule', 'explanation', 'evidence'}),
+    return {**result.model_dump(include={'result', 'explanation', 'evidence'}), 'rule': rule,
             **({'recheck': True} if recheck and previous is None else {}),
             'model': model, 'durationMs': round((time.monotonic() - start) * 1000),
             **({'cost': cost} if isinstance(cost, (int, float)) else {})}
+
+
+def verification_error(stage, exc):
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        return {'error': f'{stage} failed (HTTP {status})',
+                'retryAfter': retry_delay(exc.response.headers.get('retry-after', ''))}
+    if isinstance(exc, httpx.TimeoutException):
+        return {'error': f'{stage} timed out'}
+    if isinstance(exc, httpx.RequestError):
+        return {'error': f'{stage} failed to connect'}
+    if isinstance(exc, InvalidAssessment):
+        return {'error': f'{stage} returned an unusable result ({exc})'}
+    raise exc
 
 
 async def verify(job):
@@ -185,15 +251,26 @@ async def verify(job):
     evidence = {key: job['evidence'][key] for key in ('media_type', 'submitted_ad_copy', 'audio_transcript',
         'onscreen_text_ocr', 'visual_observations', 'ocr_coverage') if key in job['evidence']}
     async with httpx.AsyncClient() as client:
-        images = await frame_content(client, job['frames'])
-        second = await assess(client, REVIEWER, policy, evidence, images)
-        first = job['original']
-        if (not second.pop('recheck', False) and second['result'] == job['first'] != 'yellow'
-                and first['baseVersion'] == job['base']['version']
-                and first['verticalVersion'] == job['verticalVersion']):
-            return {'second': second}
-        tie = await assess(client, ARBITER, policy, evidence, images, [first, second])
-        return {'second': second, 'tie': tie}
+        stage = 'Evidence download'
+        second = job.get('resumeSecond')
+        try:
+            images = await frame_content(client, job['frames'])
+            first = job['original']
+            if not second:
+                stage = 'Independent review'
+                second = await assess(client, REVIEWER, policy, evidence, images)
+                if (not second.pop('recheck', False) and second['result'] == job['first'] != 'yellow'
+                        and first['baseVersion'] == job['base']['version']
+                        and first['verticalVersion'] == job['verticalVersion']):
+                    return {'second': second}
+            stage = 'Final review'
+            tie = await assess(client, ARBITER, policy, evidence, images, [first, second])
+            return {'second': second, 'tie': tie}
+        except (httpx.HTTPError, InvalidAssessment) as exc:
+            failure = verification_error(stage, exc)
+            if second:
+                failure['second'] = second
+            return failure
 
 
 def retry_delay(value):
@@ -219,8 +296,8 @@ async def work():
                 result = await verify(job)
         except Incomplete as exc:
             result = {'error': str(exc), 'permanent': True}
-        except httpx.HTTPStatusError as exc:
-            result = {'error': 'Verification service unavailable', 'retryAfter': retry_delay(exc.response.headers.get('retry-after', ''))}
+        except TimeoutError:
+            result = {'error': 'Verification timed out'}
         except Exception as exc:
             logger.warning('Automatic review failed (%s)', type(exc).__name__)
             result = {'error': 'Verification did not return a usable result'}

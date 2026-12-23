@@ -31,7 +31,7 @@ async def test_blind_review_and_current_policy_tiebreaker(monkeypatch, first, se
     sent = []
     async def post(self, url, **kwargs):
         sent.append(kwargs['json'])
-        result = {'result': second, 'confidence': 'high', 'category': 'other', 'subject': '', 'rule': 'Never guarantee savings.', 'explanation': 'Checked the copy.', 'evidence': 'Compare rates.'}
+        result = {'result': second, 'confidence': 'high', 'category': 'other', 'subject': '', 'rule_id': 'P1', 'explanation': 'Checked the copy.', 'evidence': 'Compare rates.'}
         return httpx.Response(200, request=httpx.Request('POST', url), json={'choices': [
             {'message': {'content': json.dumps(result)}, 'finish_reason': 'stop'}], 'usage': {'cost': 0.0004}})
     monkeypatch.setenv('OPENROUTER_API_KEY', 'test')
@@ -40,6 +40,8 @@ async def test_blind_review_and_current_policy_tiebreaker(monkeypatch, first, se
     result = await verify.verify(item)
     assert len(sent) == calls
     assert result['second']['cost'] == 0.0004
+    assert result['second']['rule'] == 'Never guarantee savings.'
+    assert 'rule_id' not in result['second']
     assert sent[0]['model'] == verify.REVIEWER
     for index, body in enumerate(sent):
         assert body['provider']['zdr'] and body['provider']['data_collection'] == 'deny'
@@ -52,6 +54,80 @@ async def test_blind_review_and_current_policy_tiebreaker(monkeypatch, first, se
         assert ('SECRET_FIRST_VERDICT' in text) == (index > 0)
     if calls == 2:
         assert sent[1]['model'] == verify.ARBITER
+
+
+def test_policy_passages_preserve_wording_and_exclude_disabled_rules():
+    item = job()
+    guidance = 'Rule #5 “No deposit” / "No down payment" claims are acceptable and PASS.'
+    item['base']['internal_overrides'] = [
+        {'override_id': 'active', 'title': 'Exceptions', 'guidance': guidance + '\n\n' + 'A' * 1300},
+        {'override_id': 'inactive', 'title': 'Other', 'guidance': 'Obsolete.', 'enabled': False},
+    ]
+    policy = verify.policy_for(item)
+    indexed, passages = verify.indexed_policy(policy)
+    assert indexed['guidelines'] == {'P1': 'Never guarantee savings.'}
+    assert indexed['rules'][0]['guidance']['P2'] == passages['P2'] == guidance
+    assert passages['P3'] + passages['P4'] == 'A' * 1300
+    assert all(0 < len(text) <= 1200 for text in passages.values())
+    assert 'Obsolete.' not in json.dumps(indexed)
+    assert verify.indexed_policy(policy) == (indexed, passages)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('result,reference', [('red', 'none'), ('yellow', 'P2'), ('green', 'P0'),
+                                              ('red', 'Never guarantee savings.')])
+async def test_missing_or_invented_references_cannot_decide(monkeypatch, result, reference):
+    async def post(self, url, **kwargs):
+        body = dict(result=result, rule_id=reference, evidence='Example', subject='', category='other',
+                    confidence='high', explanation='Checked.')
+        return httpx.Response(200, request=httpx.Request('POST', url), json={'choices': [
+            {'finish_reason': 'stop', 'message': {'content': json.dumps(body)}}]})
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test')
+    monkeypatch.setattr(httpx.AsyncClient, 'post', post)
+    assert await verify.verify(job()) == {'error': 'Independent review returned an unusable result (unknown policy citation)'}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('response,problem', [
+    ({'error': {'code': 503, 'message': 'sensitive input'}}, 'provider returned an error 503'),
+    ({'choices': [{'finish_reason': 'length'}]}, 'response reached the token limit'),
+    ({'choices': [{'finish_reason': 'stop', 'message': {'content': 'sensitive input'}}]}, 'invalid structured response'),
+])
+async def test_provider_failures_are_diagnosed_without_returning_private_data(monkeypatch, response, problem):
+    async def post(self, url, **kwargs):
+        schema = kwargs['json']['response_format']['json_schema']['schema']
+        assert 'maxLength' not in schema['properties']['subject']
+        return httpx.Response(200, request=httpx.Request('POST', url), json=response)
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test')
+    monkeypatch.setattr(httpx.AsyncClient, 'post', post)
+    assert await verify.verify(job()) == {'error': f'Independent review returned an unusable result ({problem})'}
+
+
+@pytest.mark.anyio
+async def test_arbiter_rate_limit_resumes_with_validated_review_and_preserves_privacy(monkeypatch):
+    calls = []
+    async def post(self, url, **kwargs):
+        payload = kwargs['json']
+        calls.append(payload['model'])
+        data = json.loads(payload['messages'][1]['content'][0]['text'])
+        assert data['current_policy']['guidelines'] == {'P1': 'Never guarantee savings.'}
+        request = httpx.Request('POST', url)
+        if len(calls) == 2:
+            return httpx.Response(429, request=request, headers={'Retry-After': '75'}, text='sensitive input')
+        result = dict(result='green', rule_id='none', confidence='high', category='other', subject='',
+                      explanation='Compliant.', evidence='Rates.')
+        return httpx.Response(200, request=request, json={'choices': [
+            {'finish_reason': 'stop', 'message': {'content': json.dumps(result)}}]})
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test')
+    monkeypatch.setattr(httpx.AsyncClient, 'post', post)
+    item = {**job(), 'first': 'yellow'}
+    failed = await verify.verify(item)
+    assert failed['error'] == 'Final review failed (HTTP 429)' and failed['retryAfter'] == 75000
+    assert 'sensitive input' not in str(failed) and 'tie' not in failed
+    assert failed['second']['rule'] == 'No applicable restriction'
+    done = await verify.verify({**item, 'resumeSecond': failed['second']})
+    assert done['tie']['result'] == 'green' and done['second'] == failed['second']
+    assert calls == [verify.REVIEWER, verify.ARBITER, verify.ARBITER]
 
 
 def test_frames_are_representative_even_for_green_results_and_missing_evidence_stops_review():
