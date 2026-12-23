@@ -143,6 +143,7 @@ export default defineSchema({
   maintenanceState: defineTable({
     complete: v.boolean(),
     cursor: v.optional(v.string()),
+    resumeAt: v.optional(v.number()),
     key: v.string(),
     updatedAt: v.number(),
   }).index("by_key", ["key"]),

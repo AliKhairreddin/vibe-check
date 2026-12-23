@@ -129,7 +129,8 @@ async def test_only_truncated_stage_gets_more_tokens_on_scheduled_retry(monkeypa
 
 
 @pytest.mark.anyio
-async def test_arbiter_rate_limit_resumes_with_validated_review_and_preserves_privacy(monkeypatch):
+@pytest.mark.parametrize('status', [429, 200])
+async def test_arbiter_rate_limit_resumes_with_validated_review_and_preserves_privacy(monkeypatch, status):
     calls = []
     async def post(self, url, **kwargs):
         payload = kwargs['json']
@@ -138,7 +139,8 @@ async def test_arbiter_rate_limit_resumes_with_validated_review_and_preserves_pr
         assert data['current_policy']['guidelines'] == {'P1': 'Never guarantee savings.'}
         request = httpx.Request('POST', url)
         if len(calls) == 2:
-            return httpx.Response(429, request=request, headers={'Retry-After': '75'}, text='sensitive input')
+            return httpx.Response(status, request=request, headers={'Retry-After': '75.25'},
+                                  json={'error': {'code': 429, 'message': 'sensitive input'}})
         result = dict(result='green', rule_id='none', confidence='high', category='other', subject='',
                       explanation='Compliant.', evidence='Rates.')
         return httpx.Response(200, request=request, json={'choices': [
@@ -147,12 +149,20 @@ async def test_arbiter_rate_limit_resumes_with_validated_review_and_preserves_pr
     monkeypatch.setattr(httpx.AsyncClient, 'post', post)
     item = {**job(), 'first': 'yellow'}
     failed = await verify.verify(item)
-    assert failed['error'] == 'Final review failed (HTTP 429)' and failed['retryAfter'] == 75000
+    assert failed['error'] == 'Final review failed (HTTP 429)' and failed['retryAfter'] == 75250
+    assert failed['rateLimited'] is True
     assert 'sensitive input' not in str(failed) and 'tie' not in failed
     assert failed['second']['rule'] == 'No applicable restriction'
     done = await verify.verify({**item, 'resumeSecond': failed['second']})
     assert done['tie']['result'] == 'green' and done['second'] == failed['second']
     assert calls == [verify.REVIEWER, verify.ARBITER, verify.ARBITER]
+
+
+def test_storage_rate_limit_does_not_pause_the_model_provider():
+    response = httpx.Response(429, headers={'retry-after': '30'})
+    failure = verify.verification_error('Evidence download', httpx.HTTPStatusError(
+        'Busy', request=httpx.Request('GET', 'https://example.com'), response=response))
+    assert failure == {'error': 'Evidence download failed (HTTP 429)', 'retryAfter': 30000}
 
 
 def test_frames_are_representative_even_for_green_results_and_missing_evidence_stops_review():

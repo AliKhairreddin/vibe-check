@@ -1,6 +1,7 @@
 import { MAX_BATCH_ITEMS } from "../shared/reviewLimits.ts";
 import { failInterruptedBatchItems, type InterruptedBatchJob } from "./batches.ts";
 import { interruptedReviews } from "./reviewRecovery.ts";
+import { nextCheck } from "./approvalState.ts";
 import { mutation, query } from "./_generated/server.js";
 import { v } from "convex/values";
 
@@ -147,7 +148,7 @@ export const tickState = query({
       needsNotification = stalled.length > 0;
     }
 
-    const [approvalDue] = await ctx.db.query('approvalChecks').withIndex('by_due', q => q.gte('due', 1).lte('due', args.now)).take(1);
+    const approvalDue = await nextCheck(ctx, args.now);
     const [pendingApiWebhook, expiredApiWebhookClaim, expiredApiEvidence] = await Promise.all([
       ctx.db
         .query("apiWebhookDeliveries")

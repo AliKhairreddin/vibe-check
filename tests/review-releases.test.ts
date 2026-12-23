@@ -703,3 +703,25 @@ test('missing evidence and throttled model responses leave the decision pending'
   assert.equal(tables.approvalChecks[0].state, 'failed');
   assert.equal(tables.clientReviewDecisions, undefined);
 });
+
+test('a shared provider cooldown protects untouched jobs and concurrent responses can only extend it', async () => {
+  const { ctx, tables, add, releaseArgs } = await releaseForVerification();
+  for (const jobId of ['in-flight', 'waiting']) {
+    await add(jobId, { hasCreative: false });
+    await ctx.db.insert('learningEvidence', { jobId, offerId: 'kissterra', guidelineVersion: 3, evidence: { media_type: 'copy_only' } });
+    await invoke(release, ctx, { ...releaseArgs, jobIds: [jobId], offerIds: ['kissterra'] });
+  }
+  await invoke(approval.claim, ctx, { token: 'worker' });
+  await invoke(approval.claim, ctx, { token: 'other' });
+  const before = Date.now();
+  const limited = { ...approvalArgs, rateLimited: true, error: 'Busy' };
+  await invoke(approval.finish, ctx, { ...limited, retryAfter: 90000 });
+  await invoke(approval.finish, ctx, { ...limited, jobId: 'in-flight', token: 'other', retryAfter: 2000 });
+  assert.equal(tables.maintenanceState.length, 1);
+  assert.ok(tables.maintenanceState[0].resumeAt >= before + 90000);
+  assert.equal(await invoke(approval.claim, ctx, { token: 'third' }), null);
+  assert.equal(tables.approvalChecks[2].attempts, 0);
+  tables.maintenanceState[0].resumeAt = before;
+  assert.equal((await invoke(approval.claim, ctx, { token: 'third' })).jobId, 'waiting');
+  assert.equal(tables.clientReviewDecisions, undefined);
+});

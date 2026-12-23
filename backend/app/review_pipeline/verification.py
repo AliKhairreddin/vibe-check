@@ -7,6 +7,7 @@ from email.utils import parsedate_to_datetime
 import io
 import json
 import logging
+import math
 import os
 import time
 from typing import Literal
@@ -77,6 +78,12 @@ class InvalidAssessment(Exception):
 
 class TruncatedAssessment(InvalidAssessment):
     pass
+
+
+class ProviderRateLimit(InvalidAssessment):
+    def __init__(self, response):
+        super().__init__('provider rate limit')
+        self.retry_after = response.headers.get('retry-after', '')
 
 
 def indexed_policy(policy):
@@ -184,6 +191,8 @@ evidence. Discard obsolete restrictions. The current policy controls even if the
               'messages': [{'role': 'system', 'content': instruction}, {'role': 'user', 'content': content}],
               'response_format': {'type': 'json_schema', 'json_schema': {
                   'name': 'advertiser_review', 'strict': True, 'schema': ASSESSMENT_SCHEMA}}})
+    if response.status_code == 429:
+        raise ProviderRateLimit(response)
     response.raise_for_status()
     try:
         body = response.json()
@@ -191,6 +200,9 @@ evidence. Discard obsolete restrictions. The current policy controls even if the
         error = body.get('error') or choice.get('error')
         if error or choice.get('finish_reason') == 'error':
             code = error.get('code') if isinstance(error, dict) else None
+            if code in (429, '429'):
+                # A provider error can arrive inside a successful HTTP envelope.
+                raise ProviderRateLimit(response)
             detail = f' {code}' if isinstance(code, int) and 400 <= code < 600 else ''
             raise InvalidAssessment('provider returned an error' + detail)
         finish = choice.get('finish_reason')
@@ -236,6 +248,8 @@ evidence. Discard obsolete restrictions. The current policy controls even if the
 
 
 def verification_error(stage, exc):
+    if isinstance(exc, ProviderRateLimit):
+        return {'error': f'{stage} failed (HTTP 429)', 'rateLimited': True, 'retryAfter': retry_delay(exc.retry_after)}
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         return {'error': f'{stage} failed (HTTP {status})',
@@ -283,8 +297,9 @@ async def verify(job):
 
 def retry_delay(value):
     try:
-        return max(0, int(value)) * 1000
-    except (ValueError, TypeError):
+        seconds = float(value)
+        return max(0, math.ceil(seconds * 1000)) if math.isfinite(seconds) else 0
+    except (ValueError, TypeError, OverflowError):
         try:
             return max(0, int((parsedate_to_datetime(value).timestamp() - time.time()) * 1000))
         except (ValueError, TypeError, OverflowError):

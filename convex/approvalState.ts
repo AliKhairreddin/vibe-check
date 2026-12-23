@@ -30,6 +30,28 @@ export function checkFor(ctx: QueryCtx, jobId: string, offerId: string) {
   return ctx.db.query('approvalChecks').withIndex('by_job_offer', q => q.eq('jobId', jobId).eq('offerId', offerId)).unique();
 }
 
+// All release verifiers share one provider account, including workers on
+// different shards. A 429 must not spend the next creative's attempt.
+const cooldownKey = 'approvalProviderCooldown';
+function cooldown(ctx: QueryCtx) {
+  return ctx.db.query('maintenanceState').withIndex('by_key', q => q.eq('key', cooldownKey)).unique();
+}
+
+export async function nextCheck(ctx: QueryCtx, now: number) {
+  const due = await ctx.db.query('approvalChecks').withIndex('by_due', q => q.gt('due', 0).lte('due', now)).first();
+  if (!due || ((await cooldown(ctx))?.resumeAt ?? 0) > now) return null;
+  return due;
+}
+
+export async function pauseChecks(ctx: MutationCtx, now: number, resumeAt: number) {
+  const prior = await cooldown(ctx);
+  if (prior) {
+    if ((prior.resumeAt ?? 0) < resumeAt) await ctx.db.patch(prior._id, { updatedAt: now, resumeAt });
+  } else {
+    await ctx.db.insert('maintenanceState', { key: cooldownKey, complete: false, updatedAt: now, resumeAt });
+  }
+}
+
 export function publicCheck(row: Doc<'approvalChecks'> | null, compact = false) {
   if (!row) return undefined;
   const { state, mode, message, baseVersion, verticalVersion, second, tie, decision, updatedAt } = row;

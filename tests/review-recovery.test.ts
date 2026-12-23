@@ -19,6 +19,7 @@ function fixture() {
       const predicates: Array<(row: any) => boolean> = [];
       const index = {
         eq(key: string, value: unknown) { predicates.push(row => row[key] === value); return index; },
+        gt(key: string, value: number) { predicates.push(row => row[key] > value); return index; },
         gte(key: string, value: number) { predicates.push(row => row[key] >= value); return index; },
         lte(key: string, value: number) { predicates.push(row => row[key] <= value); return index; },
       };
@@ -28,6 +29,7 @@ function fixture() {
         withIndex(_name: string, configure: (index: any) => unknown) { configure(index); return query; },
         order(_direction: string) { return query; },
         unique: async () => matches()[0] ?? null,
+        first: async () => matches()[0] ?? null,
         collect: async () => matches(),
         take: async (n: number) => matches().slice(0, n),
       };
@@ -75,6 +77,17 @@ test('cron eligibility does not wake a container for healthy reviews or durable 
   assert.equal((await invoke(tickState, ctx, { now })).needs_review_recovery, false);
   add('interrupted-ocr', { status: 'running_ocr' });
   assert.equal((await invoke(tickState, ctx, { now })).needs_review_recovery, true);
+});
+
+test('cron resumes queued approvals when the provider cooldown ends', async () => {
+  const { ctx, tables, now } = fixture();
+  tables.maintenanceState = [
+    { key: 'reviewOfferStatsV4StoredVertical', complete: true },
+    { key: 'approvalProviderCooldown', resumeAt: now + 30000 },
+  ];
+  tables.approvalChecks = [{ due: now }];
+  assert.equal((await invoke(tickState, ctx, { now })).needs_maintenance, false);
+  assert.equal((await invoke(tickState, ctx, { now: now + 30000 })).needs_maintenance, true);
 });
 
 test('expired owners are recoverable and recent legacy work gets a rollout grace period', async () => {

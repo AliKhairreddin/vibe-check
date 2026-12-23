@@ -2,7 +2,7 @@ import { ConvexError, v } from 'convex/values';
 import { mutation, query, type QueryCtx, type MutationCtx } from './_generated/server.js';
 import type { Doc } from './_generated/dataModel';
 import { activeMode, assessment, mode } from './approvalTypes.ts';
-import { authorizedWebhook, checkFor, releaseSettings, settings } from './approvalState.ts';
+import { authorizedWebhook, checkFor, nextCheck, pauseChecks, releaseSettings, settings } from './approvalState.ts';
 import { authorize, log } from './activity.ts';
 import { publicProfile } from './offers.ts';
 import { selectedVertical } from './verticals.ts';
@@ -120,7 +120,7 @@ export const claim = mutation({
   handler: async (ctx, args) => {
     authorize(args.secret);
     const now = Date.now();
-    const row = await ctx.db.query('approvalChecks').withIndex('by_due', q => q.gt('due', 0).lte('due', now)).first();
+    const row = await nextCheck(ctx, now);
     if (!row) return null;
     const { offerId, jobId } = row;
     const active = await current(ctx, row);
@@ -157,7 +157,8 @@ export const claim = mutation({
 
 export const finish = mutation({
   args: { ...target, token: v.string(), second: v.optional(assessment), tie: v.optional(assessment),
-    error: v.optional(v.string()), retryAfter: v.optional(v.number()), permanent: v.optional(v.boolean()), truncated: v.optional(v.boolean()) },
+    error: v.optional(v.string()), retryAfter: v.optional(v.number()), permanent: v.optional(v.boolean()),
+    truncated: v.optional(v.boolean()), rateLimited: v.optional(v.boolean()) },
   returns: v.null(),
   handler: async (ctx, args) => {
     authorize(args.secret);
@@ -176,11 +177,13 @@ export const finish = mutation({
       await ctx.db.patch(row._id, { ...release, ...config, state: 'queued', second: undefined, due: now, attempts: 0 });
       return null;
     }
-    if (args.error || args.truncated || !second || (!tie && (row.second || second.result !== first || first === 'yellow'))) {
+    if (args.error || args.truncated || args.rateLimited || !second || (!tie && (row.second || second.result !== first || first === 'yellow'))) {
       const message = args.error || 'Incomplete model response';
+      const due = now + Math.max(args.retryAfter ?? 0, 15000 * 2 ** (row.attempts - 1));
+      if (args.rateLimited) await pauseChecks(ctx, now, due);
       if (row.attempts >= 5 || args.permanent) await stop(ctx, row, 'failed', message);
-      else await ctx.db.patch(row._id, { ...release, state: 'retrying', message, second: second ?? row.second, truncated: args.truncated,
-        due: now + Math.max(args.retryAfter ?? 0, 15000 * 2 ** (row.attempts - 1)) });
+      else await ctx.db.patch(row._id, { ...release, state: 'retrying', message, due,
+        second: second ?? row.second, truncated: args.truncated });
       return null;
     }
     const final = tie ?? second;
