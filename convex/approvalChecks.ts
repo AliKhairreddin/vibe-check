@@ -144,10 +144,12 @@ export const claim = mutation({
     })));
     // Continue only the unfinished arbitration for this release and policy.
     // An explicit retry starts a fresh review, including after a deployment.
-    const resumeSecond = row.state === 'retrying' && sameRevision(row, active) ? row.second : undefined;
+    const resuming = row.state === 'retrying' && sameRevision(row, active);
+    const resumeSecond = resuming ? row.second : undefined;
+    const truncated = resuming && row.truncated === true;
     await ctx.db.patch(row._id, { state: 'checking', second: resumeSecond, attempts: row.attempts + 1, token: args.token, due: now + 300000,
-      updatedAt: now, ...config, message: undefined, baseVersion, verticalVersion });
-    return { offerId, jobId, first, evidence, frames, base: publicProfile(base), policy, verticalVersion, resumeSecond,
+      updatedAt: now, ...config, message: undefined, truncated: undefined, baseVersion, verticalVersion });
+    return { offerId, jobId, first, evidence, frames, base: publicProfile(base), policy, verticalVersion, resumeSecond, truncated,
       original: { result: first, summary: report.summary ?? '', findings: report.findings ?? [],
         baseVersion: report.guideline_version ?? snapshot?.guidelineVersion ?? 0, verticalVersion: report.vertical_policy_version ?? 0 } };
   },
@@ -155,7 +157,7 @@ export const claim = mutation({
 
 export const finish = mutation({
   args: { ...target, token: v.string(), second: v.optional(assessment), tie: v.optional(assessment),
-    error: v.optional(v.string()), retryAfter: v.optional(v.number()), permanent: v.optional(v.boolean()) },
+    error: v.optional(v.string()), retryAfter: v.optional(v.number()), permanent: v.optional(v.boolean()), truncated: v.optional(v.boolean()) },
   returns: v.null(),
   handler: async (ctx, args) => {
     authorize(args.secret);
@@ -174,10 +176,10 @@ export const finish = mutation({
       await ctx.db.patch(row._id, { ...release, ...config, state: 'queued', second: undefined, due: now, attempts: 0 });
       return null;
     }
-    if (args.error || !second || (!tie && (row.second || second.result !== first || first === 'yellow'))) {
+    if (args.error || args.truncated || !second || (!tie && (row.second || second.result !== first || first === 'yellow'))) {
       const message = args.error || 'Incomplete model response';
       if (row.attempts >= 5 || args.permanent) await stop(ctx, row, 'failed', message);
-      else await ctx.db.patch(row._id, { ...release, state: 'retrying', message, second: second ?? row.second,
+      else await ctx.db.patch(row._id, { ...release, state: 'retrying', message, second: second ?? row.second, truncated: args.truncated,
         due: now + Math.max(args.retryAfter ?? 0, 15000 * 2 ** (row.attempts - 1)) });
       return null;
     }

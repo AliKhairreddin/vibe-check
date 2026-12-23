@@ -176,7 +176,7 @@ def test_release_verification_with_real_storage_and_scoped_api(monkeypatch):
             storage._convex_call('mutation', 'reviewReleases:release', {
                 'jobIds': [job], 'offerIds': [offer], 'confirmed': True, 'releasedBy': 'test'})
             calls = []
-            async def assess(client, model, policy, evidence, images, previous=None):
+            async def assess(client, model, policy, evidence, images, previous=None, *, extended=False):
                 calls.append((model, policy, previous))
                 return {'model': model, 'result': 'green', 'rule': 'No guaranteed prices.',
                         'evidence': 'Compare quotes', 'explanation': 'No guarantee.', 'durationMs': 1}

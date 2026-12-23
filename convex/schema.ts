@@ -20,6 +20,7 @@ export default defineSchema({
     settingsPublisherId: v.optional(v.string()),
     baseVersion: v.optional(v.number()), verticalVersion: v.optional(v.number()),
     message: v.optional(v.string()), second: v.optional(assessment), tie: v.optional(assessment),
+    truncated: v.optional(v.boolean()),
     decision: v.optional(v.union(v.literal('approved'), v.literal('disapproved'))),
     updatedAt: v.number(),
   }).index('by_job_offer', ['jobId', 'offerId']).index('by_due', ['due']),

@@ -90,7 +90,6 @@ async def test_missing_or_invented_references_cannot_decide(monkeypatch, result,
 @pytest.mark.anyio
 @pytest.mark.parametrize('response,problem', [
     ({'error': {'code': 503, 'message': 'sensitive input'}}, 'provider returned an error 503'),
-    ({'choices': [{'finish_reason': 'length'}]}, 'response reached the token limit'),
     ({'choices': [{'finish_reason': 'stop', 'message': {'content': 'sensitive input'}}]}, 'invalid structured response'),
 ])
 async def test_provider_failures_are_diagnosed_without_returning_private_data(monkeypatch, response, problem):
@@ -101,6 +100,32 @@ async def test_provider_failures_are_diagnosed_without_returning_private_data(mo
     monkeypatch.setenv('OPENROUTER_API_KEY', 'test')
     monkeypatch.setattr(httpx.AsyncClient, 'post', post)
     assert await verify.verify(job()) == {'error': f'Independent review returned an unusable result ({problem})'}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('limited_stage', [verify.REVIEWER, verify.ARBITER])
+async def test_only_truncated_stage_gets_more_tokens_on_scheduled_retry(monkeypatch, limited_stage):
+    calls = []
+    async def post(self, url, **kwargs):
+        payload = kwargs['json']
+        model = payload['model']
+        tokens = payload['max_tokens' if model == verify.REVIEWER else 'max_completion_tokens']
+        calls.append((model, tokens))
+        body = dict(result='green', rule_id='none', confidence='high', category='other', subject='',
+                    explanation='Compliant.', evidence='Rates.')
+        finish = 'length' if (model == limited_stage and tokens == 6000) else 'stop'
+        return httpx.Response(200, request=httpx.Request('POST', url), json={'choices': [
+            {'finish_reason': finish, 'message': {'content': json.dumps(body)}}]})
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test')
+    monkeypatch.setattr(httpx.AsyncClient, 'post', post)
+    item = {**job(), 'first': 'yellow'}
+    failure = await verify.verify(item)
+    assert failure['truncated'] and 'token limit' in failure['error'] and 'tie' not in failure
+    done = await verify.verify({**item, 'truncated': True, 'resumeSecond': failure.get('second')})
+    assert done['tie']['result'] == 'green'
+    expected = [(verify.REVIEWER, 6000), (verify.ARBITER, 6000)]
+    expected.insert(1 if limited_stage == verify.REVIEWER else 2, (limited_stage, 12000))
+    assert calls == expected
 
 
 @pytest.mark.anyio

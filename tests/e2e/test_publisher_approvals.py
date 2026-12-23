@@ -14,7 +14,7 @@ def test_one_publisher_uses_automatic_inside_manual_advertiser(monkeypatch):
     storage._convex_call('mutation', 'offers:upsert', {'offerId': 'acp', 'displayName': 'ACP',
         'enabled': True, 'isDefault': False, 'internalOverrides': [], 'officialGuidelines': 'No guarantees.'})
 
-    async def assess(client, model, policy, evidence, images, previous=None):
+    async def assess(client, model, policy, evidence, images, previous=None, *, extended=False):
         result = evidence['submitted_ad_copy']['text']
         return {'model': model, 'result': result, 'rule': 'No guarantees.',
                 'evidence': 'Fixture', 'explanation': 'Checked', 'durationMs': 1}

@@ -75,6 +75,10 @@ class InvalidAssessment(Exception):
     """Only fixed, non-sensitive failure descriptions may reach the review queue."""
 
 
+class TruncatedAssessment(InvalidAssessment):
+    pass
+
+
 def indexed_policy(policy):
     # Only the current, composed policy can supply citations. Preserve each
     # rule's title and scope, but never use model-authored prose as a quote.
@@ -161,7 +165,7 @@ async def frame_content(client, frames):
     return [part for pair in await asyncio.gather(*(load(f) for f in sample)) for part in pair]
 
 
-async def assess(client, model, policy, evidence, images, previous=None):
+async def assess(client, model, policy, evidence, images, previous=None, *, extended=False):
     endpoint, token_limit = ROUTES[model]
     instruction = INSTRUCTIONS
     indexed, passages = indexed_policy(policy)
@@ -176,7 +180,7 @@ evidence. Discard obsolete restrictions. The current policy controls even if the
         headers={'Authorization': 'Bearer ' + os.environ['OPENROUTER_API_KEY']},
         json={'model': model, 'provider': {'only': [endpoint], 'zdr': True, 'data_collection': 'deny',
                                             'require_parameters': True, 'allow_fallbacks': False},
-              'reasoning': {'effort': 'high', 'exclude': True}, token_limit: 6000,
+              'reasoning': {'effort': 'high', 'exclude': True}, token_limit: 12000 if extended else 6000,
               'messages': [{'role': 'system', 'content': instruction}, {'role': 'user', 'content': content}],
               'response_format': {'type': 'json_schema', 'json_schema': {
                   'name': 'advertiser_review', 'strict': True, 'schema': ASSESSMENT_SCHEMA}}})
@@ -191,7 +195,7 @@ evidence. Discard obsolete restrictions. The current policy controls even if the
             raise InvalidAssessment('provider returned an error' + detail)
         finish = choice.get('finish_reason')
         if finish == 'length':
-            raise InvalidAssessment('response reached the token limit')
+            raise TruncatedAssessment('response reached the token limit')
         if finish != 'stop':
             raise InvalidAssessment('response was incomplete')
         result = Assessment.model_validate_json(choice['message']['content'])
@@ -241,7 +245,8 @@ def verification_error(stage, exc):
     if isinstance(exc, httpx.RequestError):
         return {'error': f'{stage} failed to connect'}
     if isinstance(exc, InvalidAssessment):
-        return {'error': f'{stage} returned an unusable result ({exc})'}
+        return {'error': f'{stage} returned an unusable result ({exc})',
+                **({'truncated': True} if isinstance(exc, TruncatedAssessment) else {})}
     raise exc
 
 
@@ -253,18 +258,21 @@ async def verify(job):
     async with httpx.AsyncClient() as client:
         stage = 'Evidence download'
         second = job.get('resumeSecond')
+        # Only extend the interrupted stage, on its next scheduled attempt.
+        extended = job.get('truncated', False)
         try:
             images = await frame_content(client, job['frames'])
             first = job['original']
             if not second:
                 stage = 'Independent review'
-                second = await assess(client, REVIEWER, policy, evidence, images)
+                second = await assess(client, REVIEWER, policy, evidence, images, extended=extended)
+                extended = False
                 if (not second.pop('recheck', False) and second['result'] == job['first'] != 'yellow'
                         and first['baseVersion'] == job['base']['version']
                         and first['verticalVersion'] == job['verticalVersion']):
                     return {'second': second}
             stage = 'Final review'
-            tie = await assess(client, ARBITER, policy, evidence, images, [first, second])
+            tie = await assess(client, ARBITER, policy, evidence, images, [first, second], extended=extended)
             return {'second': second, 'tie': tie}
         except (httpx.HTTPError, InvalidAssessment) as exc:
             failure = verification_error(stage, exc)

@@ -621,6 +621,24 @@ test('a failed final review resumes only under the same policy and still require
   }
 });
 
+test('truncation cannot decide a review and raises the limit for only the next matching attempt', async () => {
+  for (const changed of [false, true]) {
+    const { ctx, tables } = await releaseForVerification();
+    await invoke(approval.claim, ctx, { token: 'worker' });
+    await invoke(approval.finish, ctx, { ...approvalArgs, truncated: true, error: 'Response truncated' });
+    const row = tables.approvalChecks[0];
+    assert.equal(row.state, 'retrying');
+    assert.equal(tables.clientReviewDecisions, undefined);
+    if (changed) tables.offerProfiles[0].version++;
+    row.due = Date.now();
+    const retry = await invoke(approval.claim, ctx, { token: 'retry' });
+    assert.equal(retry.truncated, !changed);
+    await invoke(approval.finish, ctx, { ...approvalArgs, token: 'retry', error: 'Service unavailable' });
+    row.due = Date.now();
+    assert.equal((await invoke(approval.claim, ctx, { token: 'last' })).truncated, false);
+  }
+});
+
 test('publisher approval settings are versioned per membership and cannot cross advertisers', async () => {
   const { ctx, tables, add } = fixture();
   const args = { offerId: 'kissterra', publisherId: 'one', expectedVersion: 0, actor: 'advertiser', mode: 'manual' };
