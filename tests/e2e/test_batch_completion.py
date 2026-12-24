@@ -341,3 +341,44 @@ def test_automation_claims_attaches_and_releases_all_300_files(tmp_path, mutate)
     assert mutate('automations:attachBatchItems', **scope, items=mapping)['attached'] == 300
     claimed = [{'fileId': f['fileId'], 'modifiedTime': f['modifiedTime']} for f in files]
     assert mutate('automations:releaseFiles', **scope, files=claimed)['released'] == 300
+
+
+def test_client_history_past_1000_includes_whole_batches_and_respects_publishers(tmp_path):
+    offer, publisher, batch = uuid4().hex, uuid4().hex, uuid4().hex
+    jobs = [uuid4().hex for _ in range(1010)]
+    items = [{'jobId': job, 'itemId': uuid4().hex, 'status': 'complete', 'message': 'Done',
+              'fileName': f'{i}.jpg', 'mediaKind': 'image'} for i, job in enumerate(jobs[:3])]
+    import_rows(tmp_path, 'reviewBatches', [{
+        'batchId': batch, 'createdAt': 1, 'updatedAt': 1, 'expectedCount': 3, 'sourceLabel': 'Winter campaign',
+        'notificationReady': True, 'notificationStatus': 'sent', 'items': items,
+    }])
+    import_rows(tmp_path, 'reviewOfferStats', [
+        {'offerId': offer, 'jobId': job, 'createdAt': i+1, 'updatedAt': i+1, 'status': 'complete',
+         'hasCreative': True, 'fileName': f'{i}.jpg', 'previewReady': True, 'resultStatus': 'red',
+         **({'batchId': batch} if i < 3 else {}), **({'withheld': True} if i == 2 else {})}
+        for i, job in enumerate(jobs)
+    ])
+    import_rows(tmp_path, 'publisherSubmissions', [
+        {'clientId': offer, 'publisherId': publisher, 'jobId': job, 'createdAt': i+1}
+        for i, job in enumerate(jobs) if i != 1
+    ])
+    import_rows(tmp_path, 'clientReviewDecisions', [
+        {'clientId': offer, 'offerId': offer, 'jobId': jobs[0], 'createdAt': 1, 'updatedAt': 1,
+         'decidedAt': 1, 'decision': 'approved'}
+    ])
+    page = storage.client_history_page(offer, offer, {})
+    assert len(page['reviews']) == 100 and page['summary']['total'] == 1009
+    assert page['summary']['approved'] == 1 and page['summary']['pending'] == 1008
+    assert page['summary']['status'] == {'green': 1, 'yellow': 0, 'red': 1008}
+    older = storage.client_history_page(offer, offer, {'cursor': page['nextCursor']})
+    assert len(older['reviews']) == 100
+    assert not set(page['matchedIds']).intersection(older['matchedIds'])
+    found = storage.client_history_page(offer, offer, {'search': 'WINTER', 'end': 2, 'decision': 'approved'})
+    assert found['matchedIds'] == [jobs[0]] and found['summary']['total'] == 2
+    assert {r['jobId'] for r in found['reviews']} == set(jobs[:2])
+    assert {r['jobId'] for r in storage.list_client_reviews(offer, offer, batch_id=batch)} == set(jobs[:2])
+    for preview, expected in [(None, {jobs[0]}), (publisher, {jobs[0], jobs[2]})]:
+        scope = dict(publisher_id=publisher, preview_publisher_id=preview)
+        found = storage.client_history_page(offer, offer, {'search': 'winter'}, **scope)
+        assert set(found['matchedIds']) == expected
+        assert {r['jobId'] for r in storage.list_client_reviews(offer, offer, batch_id=batch, **scope)} == expected

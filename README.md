@@ -223,7 +223,7 @@ The server-to-server Partner API is rooted at `https://api.adchecked.com/api/v1`
 | `POST /api/client/session` | Exchange client credentials for a protected browser session |
 | `GET /api/client/session` | Return the signed-in account and allowed client scopes |
 | `DELETE /api/client/session` | Sign out and clear the client session |
-| `GET /api/client/{client_id}/reviews` | Read the authenticated account's offer-scoped review queue |
+| `GET /api/client/{client_id}/reviews` | Read the signed-in account’s reviews. Use `view=queue` for paginated history, `view=overview` for totals, or `batch_id` for a complete accessible batch |
 | `PUT /api/client/{client_id}/reviews/{job_id}/decision` | Save or reset a client approval decision |
 | `POST /api/live-scans/observe` | Ingest live Meta ad observations and queue unseen primary-text reviews |
 | `POST /api/live-scans/creative` | Upload an unseen live creative requested by name |
@@ -242,6 +242,8 @@ The server-to-server Partner API is rooted at `https://api.adchecked.com/api/v1`
 The bundled source policies in `backend/app/review_pipeline/guidelines/` cover ACP, Kissterra, Lead Economy/Coverage Professor, and Smart Financial. The curated July 2026 current internal rules live in `backend/app/review_pipeline/policy_seeds.py`. Settings persists source policy, current internal rules, and activation state in Convex; optional per-review policy supplements remain a separate input.
 
 Cloudflare Cron checks Convex once per minute and only wakes the review container when an automation is due. Runs are claimed idempotently by schedule with bounded recovery for failed or abandoned scans, and Drive files are claimed by automation, file ID, and modified time so an unchanged successful creative is not reviewed again. Failed review jobs release their file-version claim for a future retry. Filename globs support `{date}`, `{YYYY}`, `{MM}`, and `{DD}` placeholders. No automation is seeded or enabled by deployment.
+
+The client queue uses `view=queue` and follows `nextCursor` with `cursor`. Each page targets 100 reviews and finishes the last batch. Search matches file names, batch names, IDs and preview summaries across saved history. The queue returns complete accessible batches and identifies matching creatives in `matchedIds`. Filtered selection applies to loaded matches only. The dashboard and queue summarize the entire selected upload date range for the current workspace and publisher. `start` is inclusive and `end` is exclusive, both in Unix milliseconds. The UI uses local calendar days and a single batch upload timestamp. Direct batch views and PDFs use the batch index regardless of the date range. The legacy unpaged endpoint remains capped for older clients.
 
 Admin review status and report JSON reads go from the Worker directly to the existing Convex queries, so report refreshes do not keep an OCR container awake. The Worker verifies the same signed admin/employee cookie and password fingerprint as FastAPI, returns uncached current data, and retains the existing backend as a fallback for transport failures or unfamiliar legacy payloads. The frontend refresh intervals are unchanged; uploads, processing, media, PDFs, client portals, public shares, and Partner API routes keep their existing handlers. Successful edge responses carry `x-adchecked-read-path: edge` for diagnostics. Platform traffic totals include edge reads through bounded, sharded hourly counters without registering a container instance.
 

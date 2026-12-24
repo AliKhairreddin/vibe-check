@@ -2,8 +2,8 @@ import { ReviewMetric, DecisionLayerLine } from './review-metrics';
 import { verticalLabel } from '../../../convex/verticalCatalog';
 import { useWorkspace } from './workspace-context';
 import { ShareButton } from './share-controls';
-import { useMemo } from 'react';
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { ReviewDates, dateBounds } from './review-dates';
+import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import {
   ArrowRight,
@@ -36,7 +36,6 @@ import {
   ClientPortalFrame,
   ClientPdfDownloadButton,
   effectiveReviewStatus,
-  isClientOverride,
   useClientAuth,
 } from '@/components/client-dashboard';
 import { Badge } from '@/components/ui/badge';
@@ -51,8 +50,8 @@ import {
 } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
-  listClientReviews,
-  type ClientPortalSummary,
+  getClientBatch,
+  listClientHistory,
   type ClientReviewItem,
   type OverallStatus,
   type ReviewVertical,
@@ -79,19 +78,17 @@ const VERTICALS: Array<{
   },
 ];
 
-type PortalReview = {
-  clientId: string;
-  portal: ClientPortalSummary;
-  review: ClientReviewItem;
+type InsightBatch = {
+  id: string;
+  label: string;
+  createdAt: number;
+  counts: Record<OverallStatus, number>;
+  jobIds: string[];
 };
 
-type InsightBatch = {
-  batchId: string;
-  clientId: string;
-  createdAt: number;
-  label: string;
-  reviews: ClientReviewItem[];
-};
+function countResults(counts: Record<OverallStatus, number>) {
+  return counts.green + counts.yellow + counts.red;
+}
 
 export function ClientDashboardPage() {
   return <ClientInsights />;
@@ -109,15 +106,16 @@ export function ClientBatchPage() {
   const portal = session.portals.find((item) => item.client_id === clientId);
   const query = useQuery({
     enabled: Boolean(portal),
-    queryKey: ['client', clientId, 'reviews', publisherId],
-    queryFn: () => listClientReviews(clientId, 1000, publisherId),
+    queryKey: ['client', clientId, 'reviews', 'batch', publisherId, batchId],
+    queryFn: () => getClientBatch(clientId, publisherId, batchId),
     staleTime: 30_000,
     refetchInterval: 30_000,
   });
-  const reviews = (query.data?.reviews ?? []).filter((review) => review.batch_id === batchId);
-  const batch = reviews.length && portal
-    ? buildInsightBatches(reviews.map((review) => ({ clientId, portal, review })))[0]
-    : null;
+  const reviews = query.data?.reviews ?? [];
+  const batch = reviews.length ? {
+    createdAt: reviews[0].batch_created_at,
+    label: reviews[0].batch_source_label || `${formatDate(reviews[0].batch_created_at)} · Creative approval`,
+  } : null;
   const counts = statusCounts(reviews);
   const approved = reviews.filter(review => review.decision?.decision === 'approved').length;
   const disapproved = reviews.filter(review => review.decision?.decision === 'disapproved').length;
@@ -212,36 +210,29 @@ export function ClientBatchPage() {
 
 function ClientInsights({ vertical }: { vertical?: ReviewVertical }) {
   const { session } = useClientAuth();
-  const { clientId, publisherId } = useWorkspace();
+  const { clientId, publisherId, range } = useWorkspace();
   const isPublisher = session.role === 'publisher';
-  const portals = session.portals.filter(portal => portal.client_id === clientId);
-  const queries = useQueries({
-    queries: portals.map((portal) => ({
-      queryKey: ['client', portal.client_id, 'reviews', publisherId],
-      queryFn: () => listClientReviews(portal.client_id, 1000, publisherId),
-      refetchInterval: 30_000,
-      refetchOnWindowFocus: true,
-      staleTime: 30_000,
-    })),
+  const portal = session.portals.find(portal => portal.client_id === clientId);
+  const filters = { ...dateBounds(range), vertical, overview: true };
+  const query = useQuery({
+    enabled: Boolean(portal),
+    queryKey: ['client', clientId, 'reviews', 'overview', publisherId, filters],
+    queryFn: () => listClientHistory(clientId, publisherId, filters),
+    refetchInterval: 30_000,
+    staleTime: 30_000,
   });
-  const allEntries = useMemo(() => portals.flatMap((portal, index) =>
-    (queries[index]?.data?.reviews ?? []).map((review) => ({
-      clientId: portal.client_id,
-      portal,
-      review,
-    }))), [queries, portals]);
-  const entries = vertical
-    ? allEntries.filter((entry) => entry.review.vertical === vertical)
-    : allEntries;
-  const reviews = entries.map((entry) => entry.review);
-  const batches = buildInsightBatches(entries);
-  const counts = statusCounts(reviews);
-  const pending = reviews.filter((review) => !review.decision).length;
-  const overrides = reviews.filter(isClientOverride).length;
-  const approvalRate = reviews.length ? Math.round((counts.green / reviews.length) * 100) : 0;
-  const isLoading = queries.some((query) => query.isLoading);
-  const failed = queries.find(query => query.error);
-  const displayVerticals = [...new Set([...VERTICALS.map(row => row.id), ...allEntries.map(row => row.review.vertical)])].map(id => VERTICALS.find(row => row.id === id) ?? { id, label: verticalLabel(id), icon: CarFront, description: `Performance and decision trends for ${verticalLabel(id).toLowerCase()} creatives.` });
+  const summary = query.data?.summary;
+  const total = summary?.total ?? 0;
+  const pending = summary?.pending ?? 0;
+  const counts = summary?.status ?? { green: 0, yellow: 0, red: 0 };
+  const batchCount = summary?.batches ?? 0;
+  const batches = (query.data?.recent ?? []).map(batch => ({
+    ...batch, label: batch.label || `${formatDate(batch.createdAt)} · Creative approval`,
+  }));
+  const approvalRate = total ? Math.round((counts.green / total) * 100) : 0;
+  const isLoading = query.isLoading;
+  const failed = query.error ? query : null;
+  const displayVerticals = [...new Set([...VERTICALS.map(row => row.id), ...Object.keys(query.data?.verticals ?? {})])].map(id => VERTICALS.find(row => row.id === id) ?? { id, label: verticalLabel(id), icon: CarFront, description: `Performance and decision trends for ${verticalLabel(id).toLowerCase()} creatives.` });
   const selectedVertical = vertical ? displayVerticals.find(item => item.id === vertical) ?? { id: vertical, label: verticalLabel(vertical), description: 'Creative performance', icon: CarFront } : null;
 
   return (
@@ -249,13 +240,14 @@ function ClientInsights({ vertical }: { vertical?: ReviewVertical }) {
       <div className="grid gap-5">
         <section className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
           <div className="grid gap-1">
-            <p className="text-sm font-medium text-muted-foreground">{isPublisher ? `${session.publisher_name ?? session.username} / ${portals[0]?.display_name ?? 'Advertiser'}` : selectedVertical ? 'Performance by insurance line' : 'Workspace overview'}</p>
+            <p className="text-sm font-medium text-muted-foreground">{isPublisher ? `${session.publisher_name ?? session.username} / ${portal?.display_name ?? 'Advertiser'}` : selectedVertical ? 'Performance by insurance line' : 'Workspace overview'}</p>
             <h1 className="font-heading wrap-anywhere text-2xl font-semibold tracking-tight sm:text-3xl">{selectedVertical?.label ?? (isPublisher ? 'Overview' : 'Creative performance')}</h1>
             <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
               {selectedVertical?.description ?? (isPublisher ? 'Track your creative results, advertiser decisions, and batch performance for this advertiser.' : 'See effective results, decision progress, and batch performance across every creative.')}
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <ReviewDates />
             {isPublisher ? <Link to="/client/uploads" className={buttonVariants({ size: 'sm', variant: 'outline' })}><Upload />Upload creatives</Link> : null}
             <Link to="/client/reviews" className={buttonVariants({ size: 'sm' })}><Files />Open review queue</Link>
           </div>
@@ -267,18 +259,27 @@ function ClientInsights({ vertical }: { vertical?: ReviewVertical }) {
         ) : failed && !failed.data ? null : (
           <>
             <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border xl:grid-cols-4">
-              <ReviewMetric icon={Gauge} label="Creatives" value={reviews.length} detail={`${batches.length} batch${batches.length === 1 ? '' : 'es'}`} />
+              <ReviewMetric icon={Gauge} label="Creatives" value={total} detail={`${batchCount} batch${batchCount === 1 ? '' : 'es'}`} />
               <ReviewMetric icon={CheckCircle2} label="Effective green" value={counts.green} detail={`${approvalRate}% ready rate`} tone="success" />
-              <ReviewMetric icon={Clock3} label={isPublisher ? 'Awaiting advertiser' : 'Needs decision'} value={pending} detail={!reviews.length ? 'No creatives yet' : pending ? 'Waiting for review' : 'Everything reviewed'} />
-              <ReviewMetric icon={Sparkles} label="Decision overrides" value={overrides} detail="Different from AI" />
+              <ReviewMetric icon={Clock3} label={isPublisher ? 'Awaiting advertiser' : 'Needs decision'} value={pending} detail={!total ? 'No creatives yet' : pending ? 'Waiting for review' : 'Everything reviewed'} />
+              <ReviewMetric icon={Sparkles} label="Decision overrides" value={summary?.overrides ?? 0} detail="Different from AI" />
             </div>
+
+            {summary && total > 0 ? (
+              <div className="rounded-xl border bg-card p-3">
+                <DecisionLayerLine label="Final client decisions" values={[
+                  { label: 'Approved', value: summary.approved, tone: 'success' },
+                  { label: 'Pending', value: summary.pending, tone: 'warning' },
+                  { label: 'Disapproved', value: summary.disapproved, tone: 'danger' },
+                ]} />
+              </div>
+            ) : null}
 
             {!vertical ? (
               <section className="grid gap-3 sm:grid-cols-2">
                 {displayVerticals.map((item) => {
                   const Icon = item.icon;
-                  const verticalReviews = allEntries.filter((entry) => entry.review.vertical === item.id).map((entry) => entry.review);
-                  const verticalCounts = statusCounts(verticalReviews);
+                  const verticalCounts = query.data?.verticals[item.id] ?? { green: 0, yellow: 0, red: 0 };
                   return (
                     <Link key={item.id} to="/client/verticals/$verticalId" params={{ verticalId: item.id }} className="group rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring">
                       <Card className="h-full transition-colors group-hover:bg-muted/25">
@@ -288,7 +289,7 @@ function ClientInsights({ vertical }: { vertical?: ReviewVertical }) {
                           <CardDescription>{item.description}</CardDescription>
                           <CardAction><ArrowRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" /></CardAction>
                         </CardHeader>
-                        <CardContent><StatusPills counts={verticalCounts} total={verticalReviews.length} /></CardContent>
+                        <CardContent><StatusPills counts={verticalCounts} total={countResults(verticalCounts)} /></CardContent>
                       </Card>
                     </Link>
                   );
@@ -296,15 +297,15 @@ function ClientInsights({ vertical }: { vertical?: ReviewVertical }) {
               </section>
             ) : null}
 
-            {reviews.length ? (
+            {total ? (
               <div className="grid gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(20rem,0.8fr)]">
-                <StatusBarChart batches={batches.slice(0, 8)} />
+                {batches.length > 0 && <StatusBarChart batches={batches} />}
                 <StatusDonut counts={counts} />
               </div>
             ) : (
               <EmptyState
-                title={selectedVertical ? `No ${selectedVertical.label} creatives yet` : 'No creative data yet'}
-                description={selectedVertical?.id === 'home-insurance'
+                title={range !== 'all' ? 'No creatives in this date range' : selectedVertical ? `No ${selectedVertical.label} creatives yet` : 'No creative data yet'}
+                description={range !== 'all' ? 'Choose a wider upload date range to see more results.' : selectedVertical?.id === 'home-insurance'
                   ? 'Creatives assigned to Home Insurance during submission will appear here.'
                   : isPublisher ? 'Upload a creative to see your results here.' : 'Insights appear when publishers release creatives to you.'}
               />
@@ -315,24 +316,24 @@ function ClientInsights({ vertical }: { vertical?: ReviewVertical }) {
                 <CardHeader>
                   <CardTitle>Recent batches</CardTitle>
                   <CardDescription>Open any batch for its own result distribution and creative list.</CardDescription>
-                  <CardAction><Badge variant="outline">{batches.length} total</Badge></CardAction>
+                  <CardAction><Badge variant="outline">{batchCount} total</Badge></CardAction>
                 </CardHeader>
                 <CardContent className="grid gap-2">
                   {batches.slice(0, 6).map((batch) => (
-                    <div key={`${batch.clientId}:${batch.batchId}`} className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
+                    <div key={batch.id} className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
                       <Link
                         to="/client/$clientId/batches/$batchId"
-                        params={{ clientId: batch.clientId, batchId: batch.batchId }}
+                        params={{ clientId, batchId: batch.id }}
                         className="group flex min-w-0 flex-[1_1_22rem] flex-wrap items-center gap-3 rounded-lg transition-colors hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <span className="grid size-9 place-items-center rounded-lg bg-muted/55 text-muted-foreground"><Layers3 className="size-4" /></span>
-                        <span className="min-w-36 flex-1"><span className="block truncate font-medium" title={batch.label}>{batch.label}</span><span className="block text-xs text-muted-foreground">{formatDate(batch.createdAt)} · {batch.reviews.length} creatives</span></span>
-                        <StatusPills counts={statusCounts(batch.reviews)} total={batch.reviews.length} compact />
+                        <span className="min-w-36 flex-1"><span className="block truncate font-medium" title={batch.label}>{batch.label}</span><span className="block text-xs text-muted-foreground">{formatDate(batch.createdAt)} · {countResults(batch.counts)} creatives</span></span>
+                        <StatusPills counts={batch.counts} total={countResults(batch.counts)} compact />
                         <ArrowRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
                       </Link>
                       <ShareButton
-                        jobIds={allEntries.filter(entry => entry.clientId === batch.clientId && entry.review.batch_id === batch.batchId).map(entry => entry.review.job_id)}
-                        clientId={batch.clientId}
+                        jobIds={batch.jobIds}
+                        clientId={clientId}
                         label="Share batch"
                       />
                     </div>
@@ -360,7 +361,7 @@ function StatusBarChart({ batches }: { batches: InsightBatch[] }) {
   const data = batches.slice().reverse().map((batch) => ({
     batch: compactBatchLabel(batch.label, batch.createdAt),
     name: batch.label,
-    ...statusCounts(batch.reviews),
+    ...batch.counts,
   }));
   return (
     <Card>
@@ -418,24 +419,6 @@ function ResultBadge({ status, value }: { status: OverallStatus; value?: number 
 
 function EmptyState({ description, title }: { description: string; title: string }) {
   return <div className="grid min-h-56 place-items-center rounded-xl border border-dashed bg-card p-6 text-center"><div className="grid max-w-sm gap-2"><Gauge className="mx-auto size-7 text-muted-foreground" /><p className="font-medium">{title}</p><p className="text-sm leading-6 text-muted-foreground">{description}</p></div></div>;
-}
-
-function buildInsightBatches(entries: PortalReview[]): InsightBatch[] {
-  const values = new Map<string, InsightBatch>();
-  for (const entry of entries) {
-    if (!entry.review.batch_id) continue;
-    const key = `${entry.clientId}:${entry.review.batch_id}`;
-    const existing = values.get(key);
-    if (existing) existing.reviews.push(entry.review);
-    else values.set(key, {
-      batchId: entry.review.batch_id,
-      clientId: entry.clientId,
-      createdAt: entry.review.batch_created_at,
-      label: entry.review.batch_source_label || `${formatDate(entry.review.batch_created_at)} · Creative approval`,
-      reviews: [entry.review],
-    });
-  }
-  return [...values.values()].sort((left, right) => right.createdAt - left.createdAt);
 }
 
 function statusCounts(reviews: ClientReviewItem[]): Record<OverallStatus, number> {

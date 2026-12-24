@@ -1084,21 +1084,42 @@ def _client_review_preview(
     }
 
 
-def list_client_reviews(client_id:str, offer_id:str, limit:int=1000, publisher_id:str|None=None, preview_publisher_id:str|None=None)->list[dict[str, Any]]:
-    limit=max(1, min(limit, 1000))
-    remote=_convex_call('query', 'clientReviews:list', {
+def client_history_page(client_id:str, offer_id:str, filters:dict, publisher_id:str|None=None, preview_publisher_id:str|None=None)->dict:
+    remote=_convex_call('action', 'clientReviews:history', {
+        'clientId':client_id, 'offerId':offer_id, 'filters':filters,
+        **({'publisherId':publisher_id} if publisher_id else {}),
+        **({'previewPublisherId':preview_publisher_id} if preview_publisher_id else {}),
+    })
+    if not isinstance(remote, dict) or not isinstance(remote.get('reviews'), list) or not remote.get('summary'):
+        raise RuntimeError('Review history is unavailable.')
+    return remote
+
+
+def list_client_reviews(client_id:str, offer_id:str, limit:int|None=1000, publisher_id:str|None=None,
+                        preview_publisher_id:str|None=None, *, batch_id:str|None=None)->list[dict[str, Any]]:
+    remote=_convex_call('query', 'clientReviews:batch' if batch_id else 'clientReviews:list', {
         **({'publisherId':publisher_id} if publisher_id else {}),
         **({'previewPublisherId':preview_publisher_id} if preview_publisher_id else {}),
         'clientId':client_id,
         'offerId':offer_id,
-        'limit':limit,
+        **({'batchId':batch_id} if batch_id else {'limit':max(1, min(limit if limit is not None else 1000, 1000))}),
     })
     if isinstance(remote, list):
         return remote
+    if convex_enabled():
+        raise RuntimeError('Review list is unavailable.')
     decisions=_read_local_client_decisions()
     previous_decisions=_latest_local_previous_decisions()
     reviews=[]
-    for review in list_reviews(limit):
+    for review in _local_reviews():
+        if batch_id and review.batch_id != batch_id:
+            continue
+        if not batch_id and limit is not None and len(reviews) >= max(1, limit):
+            break
+        if publisher_id:
+            path=job_dir(review.job_id)/'request.json'
+            if not path.exists() or read_json(path).get('publisher_id') != publisher_id:
+                continue
         if review.status != JobStatus.complete or (review.released_offer_ids is not None and offer_id not in review.released_offer_ids):
             continue
         outcome=next((
@@ -1143,6 +1164,7 @@ def list_client_reviews(client_id:str, offer_id:str, limit:int=1000, publisher_i
                 else 'red' if decision and decision.get('decision') == 'disapproved'
                 else ai_status
             ),
+            **({'publisherId':publisher_id} if publisher_id else {}),
             'batchCreatedAt':batch_created_at,
             'batchId':review.batch_id,
             'batchSourceLabel':batch_source_label,

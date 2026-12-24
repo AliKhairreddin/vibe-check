@@ -409,6 +409,7 @@ export default defineSchema({
     updatedAt: v.number(),
     vertical: v.optional(v.string()),
   })
+    .index("by_offer_batch", ["offerId", "batchId", "deletedAt", "status"])
     .index("by_offer_visibility_updated", ["offerId", "deletedAt", "withheld", "updatedAt"])
     .index("by_offer_visibility_vertical_updated", ["offerId", "deletedAt", "withheld", "vertical", "updatedAt"])
     .index("by_offer_deleted_withheld_status_created", ["offerId", "deletedAt", "withheld", "status", "createdAt"])

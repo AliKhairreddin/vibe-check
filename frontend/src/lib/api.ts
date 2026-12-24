@@ -1,3 +1,4 @@
+import { historyPage, type HistoryFilters, type HistoryPage } from '../../../shared/clientHistory';
 import { apiUrl, demoRequest, isDemo, leaveDemo } from './demo';
 export type ReviewVertical = string;
 
@@ -1161,13 +1162,31 @@ export async function clearClientSession(): Promise<void> {
   });
 }
 
-export async function listClientReviews(clientId: string, limit = 1000, publisherId?: string): Promise<ClientReviewList> {
-  const params = new URLSearchParams({ limit: String(limit) });
+export type ClientHistoryPage = ClientReviewList & Omit<HistoryPage, 'jobIds'>;
+
+export async function listClientHistory(clientId: string, publisherId: string, filters: HistoryFilters): Promise<ClientHistoryPage> {
+  const params = new URLSearchParams({ view: filters.overview ? 'overview' : 'queue' });
   if (publisherId && publisherId !== 'all') params.set('publisher_id', publisherId);
-  return requestJson<ClientReviewList>(
-    `/api/client/${encodeURIComponent(clientId)}/reviews?${params}`,
-    { headers: clientHeaders() }
+  for (const [key, value] of Object.entries(filters)) {
+    if (key !== 'overview' && value !== undefined && value !== '') params.set(key, String(value));
+  }
+  const page = await requestJson<ClientHistoryPage>(
+    `/api/client/${encodeURIComponent(clientId)}/reviews?${params}`, { headers: clientHeaders() }
   );
+  if (page.summary) return page;
+  // The isolated demo and file-only server return all accessible rows.
+  const { jobIds, ...projection } = historyPage(page.reviews, filters);
+  const ids = new Set(jobIds);
+  return { ...page, ...projection, reviews: page.reviews.filter(review => ids.has(review.job_id)) };
+}
+
+export async function getClientBatch(clientId: string, publisherId: string, batchId: string): Promise<ClientReviewList> {
+  const params = new URLSearchParams({ batch_id: batchId });
+  if (publisherId && publisherId !== 'all') params.set('publisher_id', publisherId);
+  const page = await requestJson<ClientReviewList>(
+    `/api/client/${encodeURIComponent(clientId)}/reviews?${params}`, { headers: clientHeaders() }
+  );
+  return { ...page, reviews: page.reviews.filter(review => review.batch_id === batchId) };
 }
 
 export async function getClientReview(

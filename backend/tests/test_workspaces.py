@@ -195,6 +195,30 @@ async def test_publisher_list_cannot_override_its_publisher_scope(portal, monkey
         assert portal['calls'][-1][1]['publisherId'] == 'publisher-a'
 
 
+@pytest.mark.anyio
+async def test_queue_history_keeps_session_scope_and_does_not_mask_failed_reads(portal, monkeypatch):
+    calls = []
+    def history(client_id, offer, filters, **scope):
+        calls.append((client_id, offer, filters, scope))
+        if 'cursor' in filters:
+            raise RuntimeError('storage unavailable')
+        return {'reviews': [], 'summary': {'total': 3}, 'matchedIds': [], 'nextCursor': None}
+    monkeypatch.setattr(main, 'client_history_page', history)
+    monkeypatch.setattr(workspaces.storage, 'convex_enabled', lambda: True)
+    path = '/api/client/kissterra/reviews'
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://app.adchecked.com',
+                                 cookies=portal['cookies']()) as client:
+        result = await client.get(path + '?view=queue&publisher_id=publisher-b&search=older&start=10&end=20')
+        assert result.raise_for_status().json()['summary']['total'] == 3
+        assert calls[-1] == ('kissterra', 'kissterra', {'search': 'older', 'start': 10, 'end': 20, 'overview': False},
+                             {'publisher_id': 'publisher-a', 'preview_publisher_id': 'publisher-a'})
+        assert (await client.get(path + '?view=queue&start=20&end=10')).status_code == 422
+        assert (await client.get(path + '?view=queue&cursor=older')).status_code == 503
+        client.cookies.update(portal['cookies']('client'))
+        assert (await client.get(path + '?view=overview&publisher_id=publisher-a&preview_publisher_id=publisher-a')).status_code == 200
+        assert calls[-1][2:] == ({'overview': True}, {'publisher_id': 'publisher-a'})
+
+
 @pytest.fixture
 def batch_reports(portal, monkeypatch):
     batch_id = 'e' * 32

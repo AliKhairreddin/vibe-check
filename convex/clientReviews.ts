@@ -1,7 +1,10 @@
 import { checkFor, publicCheck, manualOverride, notifyDecision } from './approvalState.ts';
 import { log } from './activity.ts';
 import { creativeText } from './creativeText.ts';
-import { mutation, query } from "./_generated/server.js";
+import { internal } from "./_generated/api.js";
+import { historyPage, type HistoryPage, type HistoryRow } from '../shared/clientHistory.ts';
+import { MAX_BATCH_ITEMS } from '../shared/reviewLimits.ts';
+import { action, internalQuery, mutation, query } from "./_generated/server.js";
 import { ConvexError, type Infer, v } from "convex/values";
 import { classifyReviewVertical } from "./reviewVerticals.ts";
 import { enqueueLearning } from './learning.ts';
@@ -251,13 +254,21 @@ export const list = query({
       )
       .order("desc")
       .take(limit);
+    return hydrateReviews(ctx, args, rawStats);
+  },
+});
+
+async function hydrateReviews(ctx: QueryCtx, args: Scope, rawStats: Doc<'reviewOfferStats'>[], indexOnly = false) {
     const statsByJobId = new Map<string, (typeof rawStats)[number]>();
     for (const stat of rawStats) {
       if (!statsByJobId.has(stat.jobId)) statsByJobId.set(stat.jobId, stat);
     }
     const stats = [...statsByJobId.values()];
     const checks = await Promise.all(stats.map(stat => checkFor(ctx, stat.jobId, args.offerId)));
-    const ownership = await Promise.all(stats.map(stat => ctx.db.query("publisherSubmissions").withIndex("by_client_id_and_job_id", q => q.eq("clientId", args.clientId).eq("jobId", stat.jobId)).unique()));
+    const ownership = await Promise.all(stats.map(stat => indexOnly && !args.publisherId && stat.batchId
+      ? null
+      : ctx.db.query("publisherSubmissions").withIndex("by_client_id_and_job_id", q =>
+          q.eq("clientId", args.clientId).eq("jobId", stat.jobId)).unique()));
     const [legacyReviews, legacyReports, decisions, decisionHistory] = await Promise.all([
       Promise.all(stats.map((stat) => stat.previewReady && stat.fileName !== undefined
         ? null
@@ -279,7 +290,7 @@ export const list = query({
           q.eq("clientId", args.clientId).eq("offerId", args.offerId).eq("jobId", stat.jobId)
         )
         .unique())),
-      Promise.all(stats.map((stat) => ctx.db
+      indexOnly ? [] : Promise.all(stats.map((stat) => ctx.db
         .query("clientReviewDecisionHistory")
         .withIndex("by_client_id_and_offer_id_and_job_id_and_archived_at", (q) =>
           q.eq("clientId", args.clientId).eq("offerId", args.offerId).eq("jobId", stat.jobId)
@@ -301,6 +312,7 @@ export const list = query({
       batch ? [[batch.batchId, batch] as const] : []
     ));
     return stats.flatMap((stat, index) => {
+      if (args.publisherId && ownership[index]?.publisherId !== args.publisherId) return [];
       const review = legacyReviews[index];
       const aiStatus = normalizeResultStatus(stat.resultStatus);
       const fileName = stat.fileName ?? review?.fileName;
@@ -346,8 +358,112 @@ export const list = query({
         vertical: stat.vertical ?? classifyReviewVertical(fileName),
       }];
     });
+}
+
+const historyScope = {
+  clientId: v.string(), offerId: v.string(), publisherId: v.optional(v.string()), previewPublisherId: v.optional(v.string()),
+};
+const scopeValidator = v.object(historyScope);
+type Scope = Infer<typeof scopeValidator>;
+
+function visibleStat(row: Doc<"reviewOfferStats"> | null, scope: Scope): row is Doc<"reviewOfferStats"> {
+  return Boolean(row && row.offerId === scope.offerId && row.deletedAt === undefined && row.status === 'complete'
+    && (!row.withheld || (scope.publisherId && scope.previewPublisherId === scope.publisherId)));
+}
+
+async function statsForJobs(ctx: QueryCtx, scope: Scope, ids: string[]) {
+  const rows = await Promise.all(ids.map(id => ctx.db.query('reviewOfferStats')
+    .withIndex('by_job_id_and_offer_id', q => q.eq('jobId', id).eq('offerId', scope.offerId)).unique()));
+  return rows.filter(row => visibleStat(row, scope));
+}
+
+// Oldest first keeps the inputs of historical chunks stable as new reviews
+// arrive. Convex can reuse each query until its indexed rows or joins change.
+// Search terms and page cursors never enter these cached query arguments.
+export const historyChunk = internalQuery({
+  args: { ...historyScope, cursor: v.union(v.string(), v.null()) },
+  returns: v.any(),
+  handler: async (ctx, args): Promise<{ rows: HistoryRow[]; next: string | null }> => {
+    const opts = { numItems: 350, cursor: args.cursor, maximumBytesRead: 3_000_000 };
+    let stats: Doc<'reviewOfferStats'>[];
+    let next: string | null;
+    if (args.publisherId) {
+      const page = await ctx.db.query('publisherSubmissions')
+        .withIndex('by_publisher_id', q => q.eq('publisherId', args.publisherId!)).paginate(opts);
+      stats = await statsForJobs(ctx, args, page.page.filter(row => row.clientId === args.clientId).map(row => row.jobId));
+      next = page.isDone ? null : page.continueCursor;
+    } else {
+      const page = await ctx.db.query('reviewOfferStats').withIndex('by_offer_deleted_withheld_status_created', q =>
+        q.eq('offerId', args.offerId).eq('deletedAt', undefined).eq('withheld', undefined).eq('status', 'complete')).paginate(opts);
+      stats = page.page;
+      next = page.isDone ? null : page.continueCursor;
+    }
+    const reviews = await hydrateReviews(ctx, args, stats, true);
+    return {
+      next,
+      rows: reviews.map(row => ({
+        job_id: row.jobId, created_at: row.createdAt, batch_id: row.batchId,
+        ...('uploadGroup' in row && typeof row.uploadGroup === 'string' ? { upload_group: row.uploadGroup } : {}),
+        batch_created_at: row.batchCreatedAt, batch_source_label: row.batchSourceLabel,
+        ai_status: row.aiStatus, vertical: row.vertical, file_name: row.fileName,
+        preview: { summary: row.preview.summary },
+        decision: row.decision ? { decision: row.decision.decision } : null,
+        verification: row.verification ? { state: row.verification.state } : null,
+      })),
+    };
   },
 });
+
+export const historyRows = internalQuery({
+  args: { ...historyScope, jobIds: v.array(v.string()) },
+  returns: v.array(reviewValidator),
+  handler: async (ctx, args) => hydrateReviews(ctx, args, await statsForJobs(ctx, args, args.jobIds)),
+});
+
+export const history = action({
+  args: {
+    secret: v.string(), ...historyScope,
+    filters: v.object({
+      start: v.optional(v.number()), end: v.optional(v.number()), cursor: v.optional(v.string()),
+      search: v.optional(v.string()), decision: v.optional(v.string()), result: v.optional(v.string()),
+      batches: v.optional(v.string()), vertical: v.optional(v.string()), overview: v.optional(v.boolean()),
+    }),
+  },
+  returns: v.any(),
+  handler: async (ctx, { secret, filters, ...scope }): Promise<Omit<HistoryPage, 'jobIds'> & { reviews: Infer<typeof reviewValidator>[] }> => {
+    requireSecret(secret);
+    const rows: HistoryRow[] = [];
+    let cursor: string | null = null;
+    do {
+      const chunk: { rows: HistoryRow[]; next: string | null } = await ctx.runQuery(internal.clientReviews.historyChunk, { ...scope, cursor });
+      rows.push(...chunk.rows);
+      cursor = chunk.next;
+    } while (cursor !== null);
+
+    const { jobIds, ...page } = historyPage(rows, filters);
+    const reviews: Infer<typeof reviewValidator>[] = [];
+    for (let i = 0; i < jobIds.length; i += 100) {
+      const ids = jobIds.slice(i, i + 100);
+      const part = await ctx.runQuery(internal.clientReviews.historyRows, { ...scope, jobIds: ids });
+      if (part.length !== ids.length) throw new ConvexError('The review queue changed. Refresh to see the latest results.');
+      reviews.push(...part);
+    }
+    return { ...page, reviews };
+  },
+});
+
+export const batch = query({
+  args: { ...historyScope, secret: v.string(), batchId: v.string() },
+  returns: v.array(reviewValidator),
+  handler: async (ctx, args) => {
+    requireSecret(args.secret);
+    const stats = await ctx.db.query('reviewOfferStats').withIndex('by_offer_batch', q =>
+      q.eq('offerId', args.offerId).eq('batchId', args.batchId).eq('deletedAt', undefined).eq('status', 'complete')).take(MAX_BATCH_ITEMS + 1);
+    if (stats.length > MAX_BATCH_ITEMS) throw new ConvexError('Batch exceeds the supported review count.');
+    return hydrateReviews(ctx, args, stats.filter(row => visibleStat(row, args)));
+  },
+});
+
 
 export const getDetail = query({
   args: {

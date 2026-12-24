@@ -73,6 +73,7 @@ from .review_pipeline.storage import (
     list_reviews,
     list_reviews_page,
     list_client_reviews,
+    client_history_page,
     client_review_exists,
     get_client_review_detail,
     get_client_review_report,
@@ -1485,13 +1486,41 @@ def client_check(client_id:str, request:Request):
 
 
 @app.get('/api/client/{client_id}/reviews')
-def client_reviews(client_id:str, request:Request, limit:int=1000, publisher_id:str|None=None):
+def client_reviews(
+    client_id:str, request:Request, limit:int=1000, publisher_id:str|None=None,
+    view:str|None=Query(None, pattern='^(queue|overview)$'), batch_id:str|None=None,
+    cursor:str|None=Query(None, max_length=512), search:str|None=Query(None, max_length=300),
+    start:int|None=Query(None, ge=0, le=8640000000000000), end:int|None=Query(None, ge=0, le=8640000000000000),
+    decision:str|None=Query(None, pattern='^(approved|disapproved|pending)$'),
+    result:str|None=Query(None, pattern='^(green|yellow|red)$'),
+    batches:str|None=Query(None, pattern='^(checked|unchecked)$'), vertical:str|None=Query(None, max_length=200),
+):
     config=require_client(request, client_id)
     session=authenticate_client(request)
     if session['role'] == 'publisher':
         publisher_id=session.get('publisher_ids', {}).get(client_id, session['publisher_id'])
-    reviews=list_client_reviews(client_id, config['offer_id'], limit, **({'publisher_id':publisher_id} if publisher_id else {}), **workspaces.preview_scope(request, client_id))
+    elif publisher_id == 'all':
+        publisher_id=None
+    scope={**({'publisher_id':publisher_id} if publisher_id else {}), **workspaces.preview_scope(request, client_id)}
+    if batch_id is not None and not BATCH_ID_PATTERN.fullmatch(batch_id):
+        raise HTTPException(404, 'Batch not found.')
+    if start is not None and end is not None and start >= end:
+        raise HTTPException(422, 'The end date must be on or after the start date.')
+    page={}
+    if view and not batch_id and workspaces.storage.convex_enabled():
+        filters={'start':start, 'end':end, 'cursor':cursor, 'search':search, 'decision':decision,
+                 'result':result, 'batches':batches, 'vertical':vertical, 'overview':view == 'overview'}
+        try:
+            page=client_history_page(client_id, config['offer_id'], {k:v for k,v in filters.items() if v is not None}, **scope)
+        except (OSError, RuntimeError, ValueError):
+            raise HTTPException(503, 'Could not load review history. Please retry.') from None
+        reviews=page.pop('reviews')
+    else:
+        # The file-only development server uses the same in-browser projection as the demo.
+        reviews=list_client_reviews(client_id, config['offer_id'], None if view else limit, **scope,
+                                    **({'batch_id':batch_id} if batch_id else {}))
     return {
+        **page,
         'client_id':client_id,
         'display_name':config['display_name'],
         'reviews':[public_client_review(review, advertiser=session['role'] == 'client') for review in reviews],
@@ -1509,7 +1538,7 @@ def client_batch_pdf(client_id:str, batch_id:str, request:Request, publisher_id:
     elif publisher_id == 'all':
         publisher_id=None
     reviews=[
-        review for review in list_client_reviews(client_id, config['offer_id'], 1000, **({'publisher_id':publisher_id} if publisher_id else {}), **workspaces.preview_scope(request, client_id))
+        review for review in list_client_reviews(client_id, config['offer_id'], batch_id=batch_id, **({'publisher_id':publisher_id} if publisher_id else {}), **workspaces.preview_scope(request, client_id))
         if review.get('batchId') == batch_id
         and (not publisher_id or review.get('publisherId') == publisher_id)
     ]

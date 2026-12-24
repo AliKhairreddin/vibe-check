@@ -30,7 +30,8 @@ import { ShareButton } from './share-controls';
 import { EmailBatchesButton } from './release-email-dialog';
 import { ReleaseButton } from './release-controls';
 import { listPublishers, listSharedReviews } from '@/lib/workspace-api';
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { dateBounds, rangeLabel, ReviewDates } from './review-dates';
+import { useMutation, useInfiniteQuery, type InfiniteData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useRouterState } from '@tanstack/react-router';
 import {
   AlertCircle,
@@ -112,7 +113,8 @@ import {
   fetchClientReviewPdf,
   getClientSession,
   getClientReview,
-  listClientReviews,
+  listClientHistory,
+  type ClientHistoryPage,
   preloadClientReviewImage,
   verifyClientCredentials,
   type ClientDecisionValue,
@@ -147,6 +149,7 @@ type ReviewGroup = {
   reviews: ClientReviewItem[];
 };
 
+type QueuePage = ClientReviewList & Partial<ClientHistoryPage> & { unavailable_count?: number };
 type StatusFilter = 'all' | 'pending' | 'approved' | 'disapproved';
 type ResultFilter = ClientResultFilter;
 type BatchFilter = 'all' | 'unchecked' | 'checked';
@@ -276,14 +279,6 @@ export function ClientPortalGate({ children }: { children: ReactNode }) {
       const nextSession = await verifyClientCredentials(normalizedUsername, password);
       queryClient.clear();
       setPassword('');
-      const firstPortal = nextSession.portals[0];
-      if (firstPortal) {
-        void queryClient.prefetchQuery({
-          queryKey: ['client', firstPortal.client_id, 'reviews'],
-          queryFn: () => listClientReviews(firstPortal.client_id),
-          staleTime: 30_000,
-        });
-      }
       setSession(nextSession);
       if (appPathname(window.location.pathname) === '/login' || appPathname(window.location.pathname) === '/') {
         if (!resumeSelectedPlan()) await navigate({ to: '/client', replace: true });
@@ -383,7 +378,7 @@ export function ClientPortalGate({ children }: { children: ReactNode }) {
 function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
   const { session } = useClientAuth();
   const queryClient = useQueryClient();
-  const { clientId: selectedClientId, publisherId } = useWorkspace();
+  const { clientId: selectedClientId, publisherId, range, setRange } = useWorkspace();
   const [selection, setSelection] = useState<{
     scope: string;
     ids: Set<string>;
@@ -401,32 +396,61 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
   const batchColorScope = JSON.stringify([selectedClientId, publisherId, shared?.token]);
   const activeBatchColorFilters = batchColorFilters?.scope === batchColorScope ? batchColorFilters.values : EMPTY_BATCH_COLOR_FILTERS;
   const hasBatchColorFilters = Object.keys(activeBatchColorFilters).length > 0;
-  const [loadBackgroundPortals, setLoadBackgroundPortals] = useState(false);
-
-  const queries = useQueries({
-    queries: session.portals.map((portal) => ({
-      enabled: shared ? portal.client_id === selectedClientId && shared.clientIds.includes(portal.client_id) : portal.client_id === selectedClientId || loadBackgroundPortals,
-      queryKey: ['client', portal.client_id, 'reviews', ...(shared ? ['shared', shared.token] : [publisherId])],
-      queryFn: () => shared ? listSharedReviews(portal.client_id, shared.token) : listClientReviews(portal.client_id, 1000, publisherId),
-      refetchInterval: (query: { state: { data?: ClientReviewList } }) => portal.client_id === selectedClientId ? query.state.data?.reviews.some(inVerification) ? 7_500 : 30_000 : 120_000,
-      refetchOnWindowFocus: true,
-      staleTime: 30_000,
-    })),
+  const [settledSearch, setSettledSearch] = useState('');
+  const normalizedSearch = search.trim().toLowerCase();
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettledSearch(normalizedSearch), 250);
+    return () => window.clearTimeout(timer);
+  }, [normalizedSearch]);
+  const selectedPortal = session.portals.find(portal => portal.client_id === selectedClientId) ?? session.portals[0];
+  const filters = {
+    ...dateBounds(range), search: normalizedSearch ? settledSearch : '',
+    decision: statusFilter === 'all' ? undefined : statusFilter,
+    result: resultFilter === 'all' ? undefined : resultFilter,
+    batches: batchFilter === 'all' ? undefined : batchFilter,
+  };
+  const queueScope = JSON.stringify([selectedClientId, publisherId, filters.start, filters.end]);
+  const selectedQuery = useInfiniteQuery({
+    enabled: Boolean(selectedPortal) && (!shared || shared.clientIds.includes(selectedClientId)),
+    queryKey: ['client', selectedClientId, 'reviews', 'queue', ...(shared ? ['shared', shared.token] : [queueScope, filters])],
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam }): Promise<QueuePage> => shared
+      ? listSharedReviews(selectedClientId, shared.token)
+      : listClientHistory(selectedClientId, publisherId, { ...filters, cursor: pageParam }),
+    getNextPageParam: page => page.nextCursor ?? undefined,
+    // Keep the date-range counts in place while changing search or status.
+    // Never retain another workspace's results, or enable actions on stale rows.
+    placeholderData: (previous, query) => {
+      if (shared || !previous || query?.queryKey[4] !== queueScope) return undefined;
+      return { pages: [{ ...previous.pages[0], reviews: [], nextCursor: null }], pageParams: [undefined] };
+    },
+    refetchInterval: query => {
+      const loaded = query.state.data?.pages ?? [];
+      if (loaded.some(page => page.reviews.some(inVerification))) return 7_500;
+      // Browsing older pages should not replay the whole cursor chain every 30s.
+      return loaded.length > 1 ? false : 30_000;
+    },
+    staleTime: 30_000,
   });
-  const selectedIndex = session.portals.findIndex((portal) => portal.client_id === selectedClientId);
-  const selectedPortal = session.portals[selectedIndex] ?? session.portals[0];
-  const selectedQuery = queries[selectedIndex] ?? queries[0];
-  const reviews = selectedQuery?.data?.reviews ?? [];
+  const pages = selectedQuery.data?.pages;
+  const firstPage = pages?.[0];
+  const summary = firstPage?.summary;
+  const reviews = useMemo(() => {
+    const byId = new Map<string, ClientReviewItem>();
+    for (const page of pages ?? []) for (const review of page.reviews) byId.set(review.job_id, review);
+    return [...byId.values()];
+  }, [pages]);
+  const matches = useMemo(() => shared ? null : new Set(pages?.flatMap(page => page.matchedIds ?? [])), [pages, shared]);
   const allGroups = useMemo<ReviewGroup[]>(() => shared ? reviews.length ? [{
     id: `shared:${shared.token}`, kind: 'individual', label: shared.title,
     createdAt: reviews[0].created_at, reviews,
   }] : [] : groupReviews(reviews), [reviews, shared]);
-  const normalizedSearch = search.trim().toLocaleLowerCase();
   const visibleGroups = useMemo(() => allGroups.flatMap((group) => {
     const isChecked = group.reviews.every((review) => Boolean(review.decision));
-    if (batchFilter === 'checked' && !isChecked) return [];
-    if (batchFilter === 'unchecked' && isChecked) return [];
+    if (shared && batchFilter === 'checked' && !isChecked) return [];
+    if (shared && batchFilter === 'unchecked' && isChecked) return [];
     const visibleReviews = group.reviews.filter((review) => {
+      if (matches) return matches.has(review.job_id);
       if (statusFilter !== 'all' && decisionStatus(review) !== statusFilter) return false;
       if (resultFilter !== 'all' && effectiveReviewStatus(review) !== resultFilter) return false;
       if (!normalizedSearch) return true;
@@ -436,8 +460,8 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
     const colorFilter = activeBatchColorFilters[group.id] ?? 'all';
     const colorView = reviewColorView(visibleReviews, colorFilter);
     return [{ ...group, reviews: colorView.reviews, colorCounts: colorView.counts, colorFilter }];
-  }), [allGroups, batchFilter, normalizedSearch, resultFilter, statusFilter, activeBatchColorFilters]);
-  const selectionScope = JSON.stringify([selectedClientId, publisherId, normalizedSearch, statusFilter, resultFilter, batchFilter, activeBatchColorFilters]);
+  }), [allGroups, shared, matches, batchFilter, normalizedSearch, resultFilter, statusFilter, activeBatchColorFilters]);
+  const selectionScope = JSON.stringify([selectedClientId, publisherId, range, normalizedSearch, statusFilter, resultFilter, batchFilter, activeBatchColorFilters]);
   const isSelecting = selection?.scope === selectionScope;
   const visibleReviewIds = visibleGroups.flatMap(group => group.reviews.map(review => review.job_id));
   const selectedReviewIds = isSelecting ? visibleReviewIds.filter(id => selection.ids.has(id)) : [];
@@ -462,12 +486,6 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
       return setsEqual(current, next) ? current : next;
     });
   }, [allGroups, preferences.autoExpandNewestBatch]);
-
-  useEffect(() => {
-    if (loadBackgroundPortals || session.role !== 'admin' || !selectedQuery?.data) return;
-    const timeout = window.setTimeout(() => setLoadBackgroundPortals(true), 1_500);
-    return () => window.clearTimeout(timeout);
-  }, [loadBackgroundPortals, selectedQuery?.data, session.role]);
 
   useEffect(() => {
     if (!selectedPortal) return;
@@ -516,27 +534,29 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
     },
   });
 
-  const counts = useMemo(() => ({
+  const total = summary?.total ?? reviews.length;
+  const groupCount = summary?.groups ?? allGroups.length;
+  const counts = useMemo(() => summary ? { ...summary, all: summary.total } : ({
     all: reviews.length,
     approved: reviews.filter((review) => review.decision?.decision === 'approved').length,
     disapproved: reviews.filter((review) => review.decision?.decision === 'disapproved').length,
     pending: reviews.filter((review) => !review.decision).length,
-  }), [reviews]);
-  const checkedBatches = allGroups.filter((group) => group.reviews.every((review) => Boolean(review.decision))).length;
-  const uncheckedBatches = allGroups.length - checkedBatches;
-  const statusCounts = {
+  }), [reviews, summary]);
+  const checkedBatches = summary?.checked ?? allGroups.filter((group) => group.reviews.every((review) => Boolean(review.decision))).length;
+  const uncheckedBatches = groupCount - checkedBatches;
+  const statusCounts = summary?.status ?? {
     green: reviews.filter((review) => effectiveReviewStatus(review) === 'green').length,
     yellow: reviews.filter((review) => effectiveReviewStatus(review) === 'yellow').length,
     red: reviews.filter((review) => effectiveReviewStatus(review) === 'red').length,
   };
-  const aiStatusCounts = {
+  const aiStatusCounts = summary?.ai ?? {
     green: reviews.filter((review) => review.ai_status === 'green').length,
     yellow: reviews.filter((review) => review.ai_status === 'yellow').length,
     red: reviews.filter((review) => review.ai_status === 'red').length,
   };
-  const decisionOverrides = reviews.filter(isClientOverride).length;
-  const verifying = reviews.filter(inVerification).length;
-  const automated = reviews.filter(review => review.verification?.state === 'complete').length;
+  const decisionOverrides = summary?.overrides ?? reviews.filter(isClientOverride).length;
+  const verifying = summary?.verifying ?? reviews.filter(inVerification).length;
+  const automated = summary?.automated ?? reviews.filter(review => review.verification?.state === 'complete').length;
   function prefetchCreative(review: ClientReviewItem) {
     if (!selectedPortal) return;
     preloadClientReviewImage(selectedPortal.client_id, review.job_id);
@@ -547,9 +567,11 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
     });
   }
 
-  const activeFilters = [statusFilter, resultFilter, batchFilter].filter(value => value !== 'all').length;
+  const activeFilters = [statusFilter, resultFilter, batchFilter, shared ? 'all' : range].filter(value => value !== 'all').length;
   const isFiltered = Boolean(search || activeFilters || hasBatchColorFilters);
   function resetFilters() {
+    if (!shared) setRange('all');
+    setSettledSearch('');
     setSearch('');
     setStatusFilter('all');
     setResultFilter('all');
@@ -574,6 +596,47 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
     });
   }
 
+  const filterControls = (
+    <>
+      {!shared && <ReviewDates onApply={() => setFiltersOpen(false)} />}
+      <CompactFilterMenu
+        icon={<SlidersHorizontal />}
+        label="Decision"
+        onChange={value => { setStatusFilter(value); setFiltersOpen(false); }}
+        options={[
+          { count: counts.all, label: 'All', value: 'all' },
+          { count: counts.pending, label: 'Pending', value: 'pending' },
+          { count: counts.approved, label: 'Approved', value: 'approved' },
+          { count: counts.disapproved, label: 'Disapproved', value: 'disapproved' },
+        ]}
+        value={statusFilter}
+      />
+      <CompactFilterMenu
+        icon={<ShieldCheck />}
+        label="Result"
+        onChange={value => { setResultFilter(value); setFiltersOpen(false); }}
+        options={[
+          { count: total, label: 'All colors', value: 'all' },
+          { count: statusCounts.green, label: 'Green', value: 'green' },
+          { count: statusCounts.yellow, label: 'Yellow', value: 'yellow' },
+          { count: statusCounts.red, label: 'Red', value: 'red' },
+        ]}
+        value={resultFilter}
+      />
+      <CompactFilterMenu
+        icon={<Layers3 />}
+        label="Batches"
+        onChange={value => { setBatchFilter(value); setFiltersOpen(false); }}
+        options={[
+          { count: groupCount, label: 'All batches', value: 'all' },
+          { count: uncheckedBatches, label: 'Needs review', value: 'unchecked' },
+          { count: checkedBatches, label: 'Reviewed', value: 'checked' },
+        ]}
+        value={batchFilter}
+      />
+    </>
+  );
+
   return (
     <ClientPortalFrame workspaceName={selectedPortal?.display_name}>
       {selectedPortal ? (
@@ -586,16 +649,16 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
               {shared ? <div className="mt-2 flex flex-wrap items-center gap-3 text-sm"><CreativeDownloadButton token={shared.token} /><Link to="/client/reviews" className="font-medium underline underline-offset-4">Show all creatives</Link><a href={`/share/${encodeURIComponent(shared.token)}`} className="text-muted-foreground underline underline-offset-4">Back to shared preview</a></div> : null}
             </div>
             {selectedQuery?.data ? <div className="flex flex-wrap items-center gap-2">
-              <MetricBadge label="total" value={reviews.length} />
+              <MetricBadge label="total" value={total} />
               <MetricBadge label="red" tone="danger" value={statusCounts.red} />
               <MetricBadge label="yellow" tone="warning" value={statusCounts.yellow} />
               <MetricBadge label="green" tone="success" value={statusCounts.green} />
             </div> : null}
           </section>
 
-          {shared && selectedQuery?.data && 'unavailable_count' in selectedQuery.data && Number(selectedQuery.data.unavailable_count) > 0 ? <p role="status" className="rounded-lg border p-3 text-sm text-muted-foreground">Some shared creatives are no longer available or are outside your account’s access.</p> : null}
+          {shared && Number(firstPage?.unavailable_count) > 0 ? <p role="status" className="rounded-lg border p-3 text-sm text-muted-foreground">Some shared creatives are no longer available or are outside your account’s access.</p> : null}
 
-          {selectedQuery?.data && reviews.length > 0 ? (
+          {firstPage && total > 0 ? (
             <>
               <Button type="button" variant="outline" className="h-10 justify-between sm:hidden" aria-expanded={summaryOpen} aria-controls="queue-summary" onClick={() => setSummaryOpen(!summaryOpen)}>
                 {counts.pending} pending · {counts.approved + counts.disapproved} reviewed
@@ -603,7 +666,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
               </Button>
               <div id="queue-summary" className={cn('gap-4 sm:grid', summaryOpen ? 'grid' : 'hidden')}>
                 <section className="grid gap-px overflow-hidden rounded-xl border bg-border grid-cols-2 xl:grid-cols-4" aria-label="Decision summary">
-                  <ReviewMetric icon={Files} label="Unique creatives" value={reviews.length} detail={shared ? 'From shared link' : `${allGroups.length} batch${allGroups.length === 1 ? '' : 'es'}`} />
+                  <ReviewMetric icon={Files} label="Unique creatives" value={total} detail={shared ? 'From shared link' : `${groupCount} group${groupCount === 1 ? '' : 's'}`} />
                   <ReviewMetric icon={CheckCircle2} label="Current green" value={statusCounts.green} detail={`${counts.approved} approved`} tone="success" />
                   <ReviewMetric icon={Clock3} label={verifying ? 'Pending' : 'Needs decision'} value={counts.pending} detail={verifying ? verifying + ' verifying' : counts.pending ? 'Awaiting advertiser' : 'Everything reviewed'} tone="warning" />
                   <ReviewMetric icon={Sparkles} label={automated ? 'Automatic decisions' : 'Decision overrides'} value={automated || decisionOverrides} detail={automated ? 'Verified at release' : 'Different from AI'} tone="danger" />
@@ -634,7 +697,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
 
           <section
             aria-label={isSelecting ? 'Selection and filters' : 'Review filters'}
-            className={cn('flex flex-wrap items-center gap-2 rounded-xl border bg-card p-2 shadow-xs', isSelecting && 'max-sm:[&>:not(:first-child)]:hidden')}
+            className={cn('flex flex-wrap items-center gap-2 rounded-xl border bg-card p-2 shadow-xs max-[380px]:gap-1', isSelecting && 'max-lg:[&>:not(:first-child)]:hidden')}
           >
             <div role="group" aria-label="Select creatives" className={cn('flex flex-wrap items-center gap-2', isSelecting && 'max-xl:basis-full max-sm:gap-1.5 max-sm:[&_button]:h-9 max-sm:[&_button]:px-2')}>
               {isSelecting ? (
@@ -645,10 +708,10 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                     size="sm"
                     variant="selected"
                     disabled={!visibleReviewIds.length || selectedReviewIds.length === visibleReviewIds.length}
-                    title={`Select all ${visibleReviewIds.length} creatives matching the current filters, including collapsed batches`}
+                    title={`Select all ${visibleReviewIds.length} loaded creatives matching the filters, including collapsed batches`}
                     onClick={() => setSelection({ scope: selectionScope, ids: new Set(visibleReviewIds) })}
                   >
-                    <CheckCircle2 />Select all
+                    <CheckCircle2 />{selectedQuery.hasNextPage ? 'Select loaded' : 'Select all'}
                   </Button>
                   <span className="text-xs tabular-nums text-muted-foreground" role="status" aria-live="polite">{selectedReviewIds.length} selected</span>
                   {selectedReviewIds.length > 0 ? (
@@ -673,56 +736,31 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                   ) : null}
                 </>
               ) : (
-                <Button type="button" size="sm" variant="outline" className="h-9" disabled={!visibleReviewIds.length} onClick={() => setSelection({ scope: selectionScope, ids: new Set() })}>
+                <Button type="button" size="sm" variant="outline" className="h-9 max-[380px]:px-2" disabled={!visibleReviewIds.length} onClick={() => setSelection({ scope: selectionScope, ids: new Set() })}>
                   <CheckCircle2 />Select
                 </Button>
               )}
             </div>
-            <div className="relative min-w-0 flex-[1_1_11rem] max-sm:order-first max-sm:basis-full">
+            <div className="relative min-w-0 flex-[1_1_11rem] max-lg:order-first max-lg:basis-full">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input type="search" aria-label="Search creatives" className="h-9 border-0 bg-muted/45 pl-9 shadow-none focus-visible:bg-background" value={search} placeholder="Search files, batches or summaries…" onChange={(event) => setSearch(event.currentTarget.value)} />
+              <Input type="search" maxLength={300} aria-label="Search creatives" className="h-9 border-0 bg-muted/45 pl-9 shadow-none focus-visible:bg-background" value={search} placeholder="Search files, batches or summaries…" onChange={(event) => setSearch(event.currentTarget.value)} />
             </div>
-            <Button variant={activeFilters ? 'selected' : 'outline'} size="sm" className="h-9 sm:hidden" aria-controls="queue-filters" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>
-              <SlidersHorizontal />Filters{activeFilters ? ` (${activeFilters})` : ''}
-            </Button>
-            <div id="queue-filters" className={cn('order-last basis-full flex-wrap gap-2 sm:contents', filtersOpen ? 'flex' : 'hidden')}>
-              <CompactFilterMenu
-                icon={<SlidersHorizontal />}
-                label="Decision"
-                onChange={setStatusFilter}
-                options={[
-                  { count: counts.all, label: 'All', value: 'all' },
-                  { count: counts.pending, label: 'Pending', value: 'pending' },
-                  { count: counts.approved, label: 'Approved', value: 'approved' },
-                  { count: counts.disapproved, label: 'Disapproved', value: 'disapproved' },
-                ]}
-                value={statusFilter}
-              />
-              <CompactFilterMenu
-                icon={<ShieldCheck />}
-                label="Result"
-                onChange={setResultFilter}
-                options={[
-                  { count: reviews.length, label: 'All colors', value: 'all' },
-                  { count: statusCounts.green, label: 'Green', value: 'green' },
-                  { count: statusCounts.yellow, label: 'Yellow', value: 'yellow' },
-                  { count: statusCounts.red, label: 'Red', value: 'red' },
-                ]}
-                value={resultFilter}
-              />
-              <CompactFilterMenu
-                icon={<Layers3 />}
-                label="Batches"
-                onChange={setBatchFilter}
-                options={[
-                  { count: allGroups.length, label: 'All batches', value: 'all' },
-                  { count: uncheckedBatches, label: 'Needs review', value: 'unchecked' },
-                  { count: checkedBatches, label: 'Reviewed', value: 'checked' },
-                ]}
-                value={batchFilter}
-              />
-            </div>
-            <div className="flex items-center rounded-md border bg-background p-0.5 max-sm:ml-auto max-sm:[&_button]:size-8" aria-label="Creative layout">
+            <div className="hidden lg:contents">{filterControls}</div>
+            <Popover.Root open={filtersOpen} onOpenChange={setFiltersOpen}>
+              <Popover.Trigger render={<Button variant={activeFilters ? 'selected' : 'outline'} size="sm" className="h-9 lg:hidden" />}>
+                <SlidersHorizontal />Filters{activeFilters ? ` (${activeFilters})` : ''}
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Positioner className="z-50" sideOffset={6}>
+                  <Popover.Popup className="grid max-h-[var(--available-height)] w-72 max-w-[calc(100vw-2rem)] gap-2 overflow-y-auto rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg [&_button]:justify-between">
+                    <Popover.Title className="text-sm font-semibold">Review filters</Popover.Title>
+                    {filterControls}
+                    {isFiltered && <Button variant="ghost" onClick={() => { resetFilters(); setFiltersOpen(false); }}>Clear filters</Button>}
+                  </Popover.Popup>
+                </Popover.Positioner>
+              </Popover.Portal>
+            </Popover.Root>
+            <div className="flex items-center rounded-md border bg-background p-0.5 max-lg:ml-auto max-sm:[&_button]:size-8" aria-label="Creative layout">
               <Button
                 type="button"
                 size="icon-xs"
@@ -747,27 +785,32 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
               </Button>
             </div>
             {isFiltered ? (
-              <Button type="button" size="sm" variant="ghost" aria-label="Clear filters" onClick={resetFilters}>
+              <Button type="button" size="sm" variant="ghost" className="hidden lg:inline-flex" aria-label="Clear filters" onClick={resetFilters}>
                 <X />Clear filters
               </Button>
             ) : null}
-            <Button type="button" size="icon-sm" variant="ghost" className="max-sm:size-9" aria-label="Refresh reviews" title="Refresh reviews" disabled={selectedQuery?.isFetching} onClick={() => void selectedQuery?.refetch()}>
-              <RefreshCw className={cn(selectedQuery?.isFetching && 'animate-spin')} />
+            <Button type="button" size="icon-sm" variant="ghost" className="max-sm:size-9" aria-label="Refresh reviews" title="Refresh reviews" disabled={selectedQuery.isFetching} onClick={() => void selectedQuery.refetch()}>
+              <RefreshCw className={cn(selectedQuery.isFetching && 'animate-spin')} />
             </Button>
           </section>
 
-          {selectedQuery?.error ? (
+          {selectedQuery.error ? (
             <Alert variant="destructive">
               <AlertCircle />
-              <AlertTitle>Reviews unavailable</AlertTitle>
+              <AlertTitle>{selectedQuery.isFetchNextPageError ? 'Could not load older reviews' : firstPage ? 'Refresh failed. Showing the last available reviews.' : 'Reviews unavailable'}</AlertTitle>
               <AlertDescription>{errorMessage(selectedQuery.error)}</AlertDescription>
-              <AlertAction><Button type="button" size="xs" variant="outline" onClick={() => void selectedQuery.refetch()}>Retry</Button></AlertAction>
+              <AlertAction><Button type="button" size="xs" variant="outline" onClick={() => void (selectedQuery.isFetchNextPageError ? selectedQuery.fetchNextPage() : selectedQuery.refetch())}>Retry</Button></AlertAction>
             </Alert>
-          ) : selectedQuery?.isLoading ? (
+          ) : null}
+          {selectedQuery.isLoading || selectedQuery.isPlaceholderData || (!shared && normalizedSearch !== filters.search) ? (
             <div className="grid gap-3"><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></div>
-          ) : visibleGroups.length ? (
+          ) : !firstPage && selectedQuery.error ? null : visibleGroups.length ? (
             <div className="grid gap-3">
-              {isFiltered ? <p role="status" className="text-sm text-muted-foreground">Showing {visibleReviewIds.length} of {reviews.length} creatives</p> : null}
+              {isFiltered || selectedQuery.hasNextPage || (pages?.length ?? 0) > 1 ? <p role="status" className="text-sm text-muted-foreground">
+                {!shared && range !== 'all' && <span className="lg:hidden">{rangeLabel(range)} · </span>}
+                Showing {visibleReviewIds.length} of {firstPage?.matching ?? total} {isFiltered ? 'matching ' : ''}creatives
+                {isFiltered && !shared && (firstPage?.matching ?? total) !== total && <span> · Summary includes all {total} creatives in the date range</span>}
+              </p> : null}
               {visibleGroups.map((group) => {
                 const wholeGroup = allGroups.find(batch => batch.id === group.id) ?? group;
                 const hasPrivateCreatives = wholeGroup.reviews.some(review => review.released === false);
@@ -939,7 +982,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
             <div role="status" className="grid min-h-52 place-items-center rounded-xl border border-dashed bg-card p-6 text-center">
               <div className="grid max-w-sm gap-2">
                 <FileText className="mx-auto size-7 text-muted-foreground" />
-                {reviews.length ? <>
+                {isFiltered || total ? <>
                   <p className="font-medium">No creatives match the current filters</p>
                   <Button variant="outline" className="mx-auto" onClick={resetFilters}>Show all creatives</Button>
                 </> : shared ? <>
@@ -952,6 +995,14 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
                     : <p className="text-sm text-muted-foreground">Creatives appear here when publishers release them for review.</p>}
                 </>}
               </div>
+            </div>
+          )}
+          {selectedQuery.hasNextPage && !selectedQuery.isFetchNextPageError && (
+            <div className="flex justify-center">
+              <Button type="button" variant="outline" disabled={selectedQuery.isFetching} onClick={() => void selectedQuery.fetchNextPage()}>
+                {selectedQuery.isFetchingNextPage ? <LoaderCircle className="animate-spin" /> : <ChevronDown />}
+                {selectedQuery.isFetchingNextPage ? 'Loading more reviews' : 'Load more'}
+              </Button>
             </div>
           )}
           {bulkMutation.error ? <p role="alert" className="text-sm text-destructive">{errorMessage(bulkMutation.error)}</p> : null}
@@ -1830,7 +1881,7 @@ function CompactFilterMenu<T extends string>({ icon, label, onChange, options, v
         aria-label={`${label}: ${selected?.label ?? ''}`}
       >
         {icon}
-        <span className="hidden text-muted-foreground xl:inline">{label}</span>
+        <span className="text-muted-foreground lg:hidden 2xl:inline">{label}</span>
         <span>{selected?.label}</span>
         <span className="text-xs tabular-nums text-muted-foreground">{selected?.count}</span>
         <ChevronDown />
@@ -1934,7 +1985,13 @@ function groupReviews(reviews: ClientReviewItem[]): ReviewGroup[] {
 }
 
 function updateReviewDecision(queryClient: ReturnType<typeof useQueryClient>, clientId: string, jobId: string, decision: ClientReviewItem['decision']) {
-  queryClient.setQueriesData<ClientReviewList>({ queryKey: ['client', clientId, 'reviews'] }, (current) => current ? { ...current, reviews: current.reviews.map((review) => review.job_id === jobId ? withReviewDecision(review, decision) : review) } : current);
+  queryClient.setQueriesData<InfiniteData<QueuePage>>({ queryKey: ['client', clientId, 'reviews', 'queue'] }, current => current && ({
+    ...current,
+    pages: current.pages.map(page => ({
+      ...page,
+      reviews: page.reviews.map(review => review.job_id === jobId ? withReviewDecision(review, decision) : review),
+    })),
+  }));
   queryClient.setQueryData<ClientReviewDetail>(['client', clientId, 'review', jobId], (current) => current ? { ...current, review: withReviewDecision(current.review, decision) } : current);
 }
 
