@@ -45,7 +45,9 @@ Verdict scale:
 - Do not add wrapper objects or additional properties.
 
 Source rules:
-- "ad_copy" means only the submitted platform caption/body text in submitted_ad_copy.text. This is the Facebook, Instagram, TikTok, or platform caption/copy supplied by the user.
+- "ad_copy" means the submitted headline, caption or body text in submitted_ad_copy.text. For landing_page this field holds the captured document.
+- For standalone copy, put one complete, concise replacement in safe_rewrite.ad_copy only when an edit is needed. Make suggested_fix a specific editing instruction, never replacement copy. Preserve language, format and dynamic tokens. Check the replacement against ALL controlling rules. Do not introduce new claims, prices or statistics. If a number needs sourcing, prefer a version without it. No rewrites in summaries or optional advice.
+- For landing_page use source_results.ad_copy for the entire page, null creative. Use ad_copy for HTML text, onscreen_text for image text and visual for imagery. Use null timestamps. Give specific local edits. Both safe_rewrite fields must be empty. Do not repeat the document. Evaluate disclosures across the document. Flag concrete discrepancies between statistics in the text and their cited sources.
 - "audio" means only spoken words from audio_transcript. Never label submitted platform caption/body text as audio.
 - "onscreen_text" means only text detected in the creative image/video frames by OCR.
 - Check ocr_coverage before reasoning about on-screen text. Partial or unavailable OCR means some text was not read, not that no text or disclosure exists. Evaluate the available evidence, retain the coverage limitation, and never invent a missing-disclosure finding solely because OCR failed.
@@ -55,7 +57,7 @@ Source rules:
 - If submitted_ad_copy.present is false, source_results.ad_copy must be null, do not create findings with source "ad_copy", and leave safe_rewrite.ad_copy empty.
 - If media_type is "copy_only", source_results.creative must be null and findings must only use "ad_copy" or "policy" sources.
 
-Evaluate source_results.ad_copy using only submitted_ad_copy.text. Evaluate source_results.creative using audio_transcript, onscreen_text_ocr, visual_frame_references, visual_observations, media_type, and notes, excluding submitted_ad_copy.text.
+Except for landing_page, evaluate source_results.ad_copy using only submitted_ad_copy.text. Evaluate source_results.creative using audio_transcript, onscreen_text_ocr, visual_frame_references, visual_observations, media_type, and notes, excluding submitted_ad_copy.text.
 For media_type "copy_only", evaluate only submitted_ad_copy.text, policy_text, and notes.
 
 Timestamp rules:

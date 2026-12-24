@@ -16,7 +16,7 @@ export function withReviewDecision(review: ClientReviewItem, decision: ClientRev
 
 // Counts describe the input before the batch's own filter, so every color remains
 // discoverable. Callers apply queue-wide filters before passing the reviews here.
-export function reviewColorView<T extends Pick<ClientReviewItem, 'ai_status' | 'decision' | 'created_at' | 'job_id'>>(
+export function reviewColorView<T extends Pick<ClientReviewItem, 'ai_status' | 'decision' | 'created_at' | 'job_id' | 'upload_index' | 'upload_group'>>(
   reviews: readonly T[],
   filter: ClientResultFilter = 'all',
 ) {
@@ -28,6 +28,7 @@ export function reviewColorView<T extends Pick<ClientReviewItem, 'ai_status' | '
     if (filter === 'all' || filter === status) visible.push(review);
   }
   visible.sort((left, right) => STATUS_ORDER[effectiveReviewStatus(left)] - STATUS_ORDER[effectiveReviewStatus(right)]
+    || (left.upload_group && left.upload_group === right.upload_group ? (left.upload_index ?? 0) - (right.upload_index ?? 0) : 0)
     || right.created_at - left.created_at || left.job_id.localeCompare(right.job_id));
   return { reviews: visible, counts };
 }

@@ -207,7 +207,17 @@ class LLMComplianceResult(StrictLLMModel):
     limitations: list[str] = Field(max_length=25)
 
 
+class LandingPageSnapshot(BaseModel):
+    url: str
+    destination: str
+    captured_at: str
+    images_found: int
+    images_read: int
+    complete: bool
+
+
 class OfferComplianceResult(BaseModel):
+    landing_page: LandingPageSnapshot | None = None
     offer_id: str = 'acp'
     offer_name: str = 'ACP'
     guideline_version: int | None = None
@@ -339,6 +349,8 @@ class ReviewHistoryPage(BaseModel):
     has_more: bool = False
 
 class ReviewRequestMeta(BaseModel):
+    copy_kind: Literal['ad_copy', 'headline'] = 'ad_copy'
+    landing_page_url: str = ''
     ad_copy: str = ''
     policy_text: str = ''
     notes: str = ''
@@ -371,7 +383,7 @@ class ReviewRequestMeta(BaseModel):
 
     @property
     def has_ad_copy(self) -> bool:
-        return bool(self.ad_copy.strip())
+        return bool(self.ad_copy.strip() or self.landing_page_url)
 
     @property
     def has_batch(self) -> bool:

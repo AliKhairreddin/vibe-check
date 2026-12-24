@@ -1,3 +1,4 @@
+import { ReviewLines, splitReviewLines, validatePages } from './review-inputs';
 import { MAX_BATCH_ITEMS } from '../../../shared/reviewLimits';
 import { BillingPanel } from './billing-panel';
 import { isDemo } from '@/lib/demo';
@@ -6,8 +7,8 @@ import { Select } from '@/components/ui/select';
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { CheckCircle2, Copy, LoaderCircle, Plus, Upload, Users } from 'lucide-react';
-import { ClientPortalFrame, useClientAuth } from './client-dashboard';
+import { CheckCircle2, Copy, FileText, Globe, Heading, LoaderCircle, Plus, Upload, Users } from 'lucide-react';
+import { ClientPortalFrame, StatusBadge, useClientAuth } from './client-dashboard';
 import { useWorkspace } from './workspace-context';
 import { SharedLinksPanel } from './share-controls';
 import { Button, buttonVariants } from './ui/button';
@@ -47,7 +48,20 @@ export function PublishersPage() {
   </div></ClientPortalFrame>;
 }
 
+const reviewModes = [
+  ['creative', 'Creatives', Upload],
+  ['headline', 'Headlines', Heading],
+  ['copy', 'Ad copy', FileText],
+  ['page', 'Landing pages', Globe],
+] as const;
+type ReviewMode = typeof reviewModes[number][0];
+
 export function PublisherUploadsPage() {
+  const [mode, setMode] = useState<ReviewMode>('creative');
+  const [drafts, setDrafts] = useState({ creative: '', headline: '', copy: '', page: '' });
+  const setDraft = (value: string) => setDrafts(previous => ({ ...previous, [mode]: value }));
+  const lines = mode === 'headline' || mode === 'page';
+
   const { session } = useClientAuth();
   const { clientId } = useWorkspace();
   const cache = useQueryClient();
@@ -62,68 +76,158 @@ export function PublisherUploadsPage() {
     event.preventDefault();
     const formElement = event.currentTarget;
     const shared = new FormData(formElement);
-    if (!verticals.data?.some(row => row.verticalId === vertical)) { setError('Choose an active vertical for these creatives.'); return; }
+    if (!verticals.data?.some(row => row.verticalId === vertical)) { setError('Choose an active vertical for these items.'); return; }
     shared.set('vertical', vertical);
-    if (!files.length && !String(shared.get('ad_copy') ?? '').trim()) { setError('Choose a file or enter ad copy.'); return; }
-    if (files.length > MAX_BATCH_ITEMS) { setError(`Upload up to ${MAX_BATCH_ITEMS} creatives at a time.`); return; }
-    if (files.some(file => file.size > 400 * 1024 * 1024)) { setError('Each file must be 400 MB or smaller.'); return; }
+    const values = lines ? splitReviewLines(drafts[mode]) : [drafts[mode].trim()];
+    if (mode === 'creative' && !files.length) { setError('Choose a file, or select Headlines or Ad copy to submit text alone.'); return; }
+    if (mode !== 'creative' && !values[0]) { setError('Enter content to review.'); return; }
+    if (count > MAX_BATCH_ITEMS) { setError(`Submit up to ${MAX_BATCH_ITEMS} reviews at a time.`); return; }
+    if (mode === 'creative' && files.some(file => file.size > 400 * 1024 * 1024)) { setError('Each file must be 400 MB or smaller.'); return; }
+    if (mode === 'page') {
+      const problem = validatePages(values);
+      if (problem) { setError(problem); return; }
+    }
     setBusy(true); setError('');
     let completed = 0;
     const failedFiles: File[] = [];
+    const failedLines: string[] = [];
     const failures: string[] = [];
-    for (const [index, file] of (files.length ? files : [null]).entries()) {
+    const group = lines && count > 1 ? crypto.randomUUID().replace(/-/g, '') : '';
+    let next = 0;
+    async function submitOne(index: number) {
+      const file = mode === 'creative' ? files[index] : null;
+      const value = values[file ? 0 : index];
       const form = new FormData();
-      for (const key of ['ad_copy', 'notes', 'manual_transcript', 'vertical', 'frame_interval_seconds']) form.set(key, String(shared.get(key) ?? ''));
-      form.set('scene_detection', shared.get('scene_detection') === 'on' ? 'true' : 'false');
-      if (file) form.set('creative', file);
+      for (const key of ['notes', 'vertical']) form.set(key, String(shared.get(key) ?? ''));
+      form.set(mode === 'page' ? 'landing_page_url' : 'ad_copy', value);
+      if (mode === 'headline') form.set('copy_kind', 'headline');
+      if (group) {
+        form.set('upload_group', group);
+        form.set('upload_index', String(index));
+      }
+      if (file) {
+        for (const key of ['manual_transcript', 'frame_interval_seconds']) form.set(key, String(shared.get(key) ?? ''));
+        form.set('scene_detection', shared.get('scene_detection') === 'on' ? 'true' : 'false');
+        form.set('creative', file);
+      }
+      setMessage(`Submitting ${index + 1} of ${count}…`);
       try {
-        await createReview(form, progress => setMessage(`Uploading ${index + 1} of ${files.length || 1}: ${progress}%`), `/api/client/${clientId}`);
+        await createReview(form, file ? progress => setMessage(`Uploading ${index + 1} of ${count} · ${progress}%`) : undefined, `/api/client/${clientId}`);
         completed += 1;
-        void cache.invalidateQueries({ queryKey: ['submissions', clientId] });
       } catch (reason) {
         if (file) failedFiles.push(file);
-        failures.push(`${file?.name ?? 'Ad copy'}: ${reason instanceof Error ? reason.message : 'Upload failed'}`);
+        else failedLines[index] = value;
+        failures.push(`${file?.name ?? 'Item ' + (index + 1)} · ${reason instanceof Error ? reason.message : 'Submission failed'}`);
       }
     }
-    setMessage(`${completed} creative${completed === 1 ? '' : 's'} submitted. Results stay private until you release them to your advertiser.`);
-    if (failures.length) { setError(failures.join('\n')); setFiles(failedFiles); }
-    else { setFiles([]); setVertical(''); formElement.reset(); }
+    await Promise.all(Array.from({ length: Math.min(count, lines ? 4 : 1) }, async () => {
+      while (next < count) await submitOne(next++);
+    }));
+    void cache.invalidateQueries({ queryKey: ['submissions', clientId] });
+    setMessage(`${completed} of ${count} submitted. Results stay private until you release them to your advertiser.`);
+    if (failures.length) {
+      setError(failures.join('\n'));
+      if (lines) setDraft(failedLines.filter(Boolean).join('\n'));
+      if (mode === 'creative') setFiles(failedFiles);
+    } else {
+      setDraft('');
+      if (mode === 'creative') { setFiles([]); formElement.reset(); }
+    }
     setBusy(false);
   }
+  const count = lines ? splitReviewLines(drafts[mode]).length : mode === 'copy' ? 1 : files.length;
   const advertiser = session.portals.find(p => p.client_id === clientId)?.display_name;
+  const grouped = new Map<string, NonNullable<typeof query.data>>();
+  for (const row of query.data ?? []) {
+    const key = row.uploadGroup ?? row.jobId;
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key)!.push(row);
+  }
+  const submissions = Array.from(grouped.values()).flatMap(rows =>
+    rows.sort((a, b) => (a.uploadIndex ?? 0) - (b.uploadIndex ?? 0)));
   if (session.role !== 'publisher') return <ClientPortalFrame><p>Uploads are available inside publisher workspaces.</p></ClientPortalFrame>;
-  return <ClientPortalFrame><div className="mx-auto grid max-w-6xl gap-6"><div><p className="text-sm text-muted-foreground">{advertiser} / {session.publisher_name}</p><h1 className="mt-1 text-3xl font-semibold tracking-tight">Uploads &amp; progress</h1><p className="mt-2 text-sm text-muted-foreground">Upload creatives, track their checks, and see feedback from {advertiser}.</p></div>
-    <Card><CardHeader><CardTitle>Upload for review</CardTitle><CardDescription>{advertiser}’s guidelines for your selected vertical are applied automatically.</CardDescription></CardHeader><CardContent><form className="grid gap-5" onSubmit={event => void submit(event)}><fieldset disabled={busy} className="grid gap-5"><div className="rounded-xl border border-dashed bg-muted/20 p-6"><Label htmlFor="publisher-files" className="mb-3 flex items-center gap-2"><Upload className="size-4" />Creative files</Label><Input id="publisher-files" name="creative" type="file" multiple accept="video/*,image/jpeg,image/png,image/webp" onChange={event => setFiles(Array.from(event.target.files ?? []))} /><p className="mt-3 text-xs text-muted-foreground">Images and video · Up to 400 MB per file · Up to {MAX_BATCH_ITEMS} files per submission</p>{files.length ? <p className="mt-3 break-words text-sm">{files.map(file => file.name).join(', ')}</p> : null}</div><div className="grid gap-2"><Label htmlFor="publisher-copy">Ad copy</Label><Textarea id="publisher-copy" name="ad_copy" maxLength={50000} rows={4} placeholder="Paste the copy accompanying these creatives, or submit copy on its own." /></div><div className="grid gap-2"><Label htmlFor="publisher-vertical">Creative vertical</Label><Select
-      id="publisher-vertical"
-      name="vertical"
-      className="h-10"
-      value={vertical}
-      onValueChange={setVertical}
-      required
-      disabled={!verticals.data?.length}
-      options={[{ value: '', label: 'Choose the vertical for these creatives' }, ...(verticals.data ?? []).map(row => ({ value: row.verticalId, label: row.name }))]}
-    /><p className="text-xs text-muted-foreground">Applies to every file in this upload. Submit different verticals separately.</p>{verticals.error ? <p role="alert" className="text-sm text-destructive">{verticals.error.message}</p> : !verticals.data ? <p className="text-sm">Loading active verticals…</p> : !verticals.data.length ? <p className="text-sm text-muted-foreground">Your advertiser has not activated a vertical yet. Ask them to configure Guidelines before uploading.</p> : null}</div><details className="rounded-xl border p-4"><summary className="cursor-pointer text-sm font-medium">Additional review context</summary><div className="mt-4 grid gap-4"><div className="grid gap-2"><Label htmlFor="publisher-notes">Product or brand notes</Label><Textarea id="publisher-notes" name="notes" maxLength={10000} /></div><div className="grid gap-2"><Label htmlFor="publisher-transcript">Manual transcript (optional)</Label><Textarea id="publisher-transcript" name="manual_transcript" maxLength={50000} /></div><div className="grid gap-2"><Label htmlFor="publisher-frame">Frame interval (seconds)</Label><Input id="publisher-frame" name="frame_interval_seconds" type="number" min="0.5" max="10" step="0.5" defaultValue="1" /></div><label className="flex items-center gap-2 text-sm"><Checkbox name="scene_detection" />Also inspect scene changes</label></div></details><Button className="w-fit" type="submit" disabled={!verticals.data?.some(row => row.verticalId === vertical)}>{busy ? <LoaderCircle className="animate-spin" /> : <Upload />}{busy ? 'Uploading…' : 'Submit for review'}</Button></fieldset>{message ? <p role="status" className="text-sm">{message}</p> : null}{error ? <p role="alert" className="whitespace-pre-wrap text-sm text-destructive">{error}</p> : null}</form></CardContent></Card>
+  return <ClientPortalFrame><div className="mx-auto grid max-w-6xl gap-6"><div><p className="text-sm text-muted-foreground">{advertiser} / {session.publisher_name}</p><h1 className="mt-1 text-3xl font-semibold tracking-tight">Uploads &amp; progress</h1><p className="mt-2 text-sm text-muted-foreground">Submit creatives, headlines, ad copy or landing pages and see feedback from {advertiser}.</p></div>
+    <Card className="min-w-0">
+      <CardHeader>
+        <CardTitle>New review</CardTitle>
+        <CardDescription>{advertiser}’s guidelines for your selected vertical apply to every item.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form className="grid min-w-0 gap-5" onSubmit={event => void submit(event)}>
+          <fieldset disabled={busy} className="grid min-w-0 gap-5">
+            <div role="group" aria-label="Review type" className="grid grid-cols-2 gap-1 rounded-lg border bg-muted/40 p-1 sm:grid-cols-4">
+              {reviewModes.map(([key, label, Icon]) => (
+                <Button key={key} type="button" aria-pressed={mode === key} className="h-10 px-1 max-sm:text-xs"
+                  variant={mode === key ? 'selected' : 'ghost'} onClick={() => { setMode(key); setMessage(''); setError(''); }}>
+                  <Icon />{label}
+                </Button>
+              ))}
+            </div>
+            <div className="grid min-w-0 gap-2">
+              <Label htmlFor="publisher-vertical">Creative vertical</Label>
+              <Select id="publisher-vertical" name="vertical" className="h-10" value={vertical}
+                onValueChange={setVertical} required disabled={busy || !verticals.data?.length}
+                options={[{ value: '', label: 'Choose a vertical' }, ...(verticals.data ?? []).map(row => ({ value: row.verticalId, label: row.name }))]} />
+              {verticals.error ? <p role="alert" className="text-sm text-destructive">{verticals.error.message}</p>
+                : !verticals.data ? <p className="text-sm">Loading active verticals…</p>
+                : !verticals.data.length ? <p className="text-sm text-muted-foreground">Your advertiser has not activated a vertical yet. Ask them to configure Guidelines before uploading.</p> : null}
+            </div>
+            <div hidden={mode !== 'creative'} className="min-w-0 rounded-xl border border-dashed bg-muted/20 p-4 sm:p-6">
+              <Label htmlFor="publisher-files" className="mb-3 flex items-center gap-2"><Upload className="size-4" />Creative files</Label>
+              <Input id="publisher-files" type="file" multiple accept="video/mp4,image/jpeg,image/png,image/webp"
+                onChange={event => setFiles(Array.from(event.target.files ?? []))} />
+              <p className="mt-3 text-xs text-muted-foreground">Images and video · Up to 400 MB per file · Up to {MAX_BATCH_ITEMS} files per submission</p>
+              {files.length ? <p className="mt-3 wrap-anywhere text-sm">{files.map(file => file.name).join(', ')}</p> : null}
+            </div>
+            {mode === 'headline' || mode === 'page' ?
+              <ReviewLines kind={mode} value={drafts[mode]} onChange={setDraft} /> :
+              <div className="grid min-w-0 gap-2">
+                <Label htmlFor="publisher-copy">{mode === 'copy' ? 'Ad copy' : 'Accompanying ad copy (optional)'}</Label>
+                <Textarea id="publisher-copy" maxLength={50000} rows={4} required={mode === 'copy'}
+                  value={drafts[mode]} onChange={event => setDraft(event.target.value)}
+                  placeholder={mode === 'copy' ? 'Paste a complete ad. All paragraphs are reviewed together.' : 'Add the same caption to each file.'} />
+              </div>}
+            <details className="min-w-0 rounded-xl border p-4">
+              <summary className="cursor-pointer text-sm font-medium">Additional review context</summary>
+              <div className="mt-4 grid gap-4">
+                <div className="grid gap-2"><Label htmlFor="publisher-notes">Product or brand notes</Label><Textarea id="publisher-notes" name="notes" maxLength={10000} /></div>
+                {mode === 'creative' ? <>
+                  <div className="grid gap-2"><Label htmlFor="publisher-transcript">Manual transcript (optional)</Label><Textarea id="publisher-transcript" name="manual_transcript" maxLength={50000} /></div>
+                  <div className="grid gap-2"><Label htmlFor="publisher-frame">Frame interval (seconds)</Label><Input id="publisher-frame" name="frame_interval_seconds" type="number" min="0.5" max="10" step="0.5" defaultValue="1" /></div>
+                  <label className="flex items-center gap-2 text-sm"><Checkbox name="scene_detection" />Also inspect scene changes</label>
+                </> : null}
+              </div>
+            </details>
+            <Button className="h-10 w-full sm:w-fit" type="submit" disabled={busy || !verticals.data?.some(row => row.verticalId === vertical)}>
+              {busy ? <LoaderCircle className="animate-spin" /> : <Upload />}{busy ? 'Submitting…' : count > 1 ? `Submit ${count} for review` : 'Submit for review'}
+            </Button>
+          </fieldset>
+          {message ? <p role="status" className="text-sm">{message}</p> : null}
+          {error ? <p role="alert" className="whitespace-pre-wrap wrap-anywhere text-sm text-destructive">{error}</p> : null}
+        </form>
+      </CardContent>
+    </Card>
     <section className="grid min-w-0 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl font-semibold">Your submissions</h2>
         <Link to="/client/reviews" className={buttonVariants({ size: 'sm', variant: 'outline', className: 'max-sm:h-9' })}>Review batches</Link>
-        <p className="order-last basis-full text-sm text-muted-foreground">Track upload progress here. Open the review queue to release batches and send email.</p>
+        <p className="order-last basis-full text-sm text-muted-foreground">Green means ready for release. Yellow needs a closer look. Red means hold and edit. Use the review queue to release a group.</p>
       </div>
       {query.isLoading ? <p role="status">Loading submissions…</p> : query.error ? (
         <p role="alert" className="text-destructive">{query.error.message}</p>
       ) : !query.data?.length ? (
-        <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">Your submitted creatives will appear here.</div>
-      ) : query.data.map(row => (
+        <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">Submitted items and their results will appear here.</div>
+      ) : submissions.map(row => (
         <div key={row.jobId} className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border bg-card p-4">
           <div className="min-w-0 flex-[1_1_18rem] wrap-anywhere max-sm:basis-full">
-            <p className="text-sm font-medium">{row.fileName}</p>
+            <p className="text-sm font-medium">{row.uploadIndex != null ? `${row.uploadIndex + 1}. ` : ''}{row.fileName}</p>
             <p className="mt-1 text-xs text-muted-foreground">
               {row.message} {row.status !== 'complete' && row.status !== 'failed' ? `· ${row.progress}%` : ''}
             </p>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Badge variant="secondary" className="h-auto max-w-full wrap-anywhere whitespace-normal">{verticals.data?.find(item => item.verticalId === row.vertical)?.name ?? verticalLabel(row.vertical ?? 'auto-insurance')}</Badge>
-            <Badge variant="outline" className="capitalize">{row.status}</Badge>
+            {row.result ? <StatusBadge status={row.result} /> : <Badge variant="outline" className="capitalize">{row.status}</Badge>}
             {row.status === 'complete' ? <Badge variant={row.released ? 'secondary' : 'outline'}>{row.released ? 'Released' : 'Private'}</Badge> : null}
           </div>
           {row.status === 'complete' || (row.status === 'failed' && !row.released) ? (

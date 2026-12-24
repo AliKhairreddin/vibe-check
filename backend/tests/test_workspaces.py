@@ -598,3 +598,37 @@ async def test_shared_zip_checks_release_and_revocation_and_contains_only_select
         monkeypatch.setattr(main, 'review_media_response', revoke_during_download)
         assert (await client.get(url)).status_code == 404
         assert (await client.get(url)).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_grouped_text_and_page_submissions_keep_workspace_scope(portal, monkeypatch):
+    captured = []
+    def snapshot(context, vertical):
+        context['verticalId'] = vertical
+        return ([OfferProfile(offer_id='kissterra', display_name='Kissterra', enabled=True, official_guidelines='Saved')], []), None
+    async def enqueue(job_id, media, kind, meta, name, **kwargs):
+        captured.append((kind, meta, name))
+        return JobRecord(job_id=job_id, status=JobStatus.queued, progress=0, message='Queued', file_name=name)
+    monkeypatch.setattr(main.advertiser_verticals, 'review_snapshot', snapshot)
+    monkeypatch.setattr(main, 'enqueue_job', enqueue)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://app.adchecked.com',
+                                 cookies=portal['cookies'](), headers={'origin': 'https://app.adchecked.com'}) as client:
+        endpoint = '/api/client/kissterra/reviews'
+        form = {'vertical': 'auto-insurance', 'upload_group': OTHER, 'offer_ids': 'acp', 'batch_id': OTHER}
+        for index in range(2):
+            response = await client.post(endpoint, data={**form, 'copy_kind': 'headline', 'ad_copy': f'Compare {index}', 'upload_index': index})
+            assert response.status_code == 200
+        response = await client.post(endpoint, data={**form, 'landing_page_url': 'https://example.org/a?tracker=private'})
+        assert response.status_code == 200
+        assert 'tracker' not in response.text
+        for invalid in [{'landing_page_url': 'http://example.org'}, {'copy_kind': 'headline', 'ad_copy': 'a\nb'},
+                        {'landing_page_url': 'https://example.org/', 'ad_copy': 'also text'}]:
+            assert (await client.post(endpoint, data={**form, **invalid})).status_code == 400
+    assert len(captured) == 3
+    assert all(kind == 'copy_only' and meta.publisher_id == 'publisher-a' and not meta.has_batch
+               and meta.primary_offer_id == 'kissterra' for kind, meta, _ in captured)
+    assert captured[0][2] == 'Headline: Compare 0'
+    assert captured[2][1].landing_page_url and captured[2][1].has_ad_copy
+    claims = [args for name, args, _ in portal['calls'] if name == 'claimSubmission']
+    assert claims[0]['uploadGroup'] == claims[1]['uploadGroup'] != claims[2]['uploadGroup']
+    assert claims[1]['uploadIndex'] == 1

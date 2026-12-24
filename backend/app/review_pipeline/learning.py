@@ -226,6 +226,7 @@ async def persist_evidence(job_id: str, profile: OfferProfile, evidence: dict, v
             'policy_text', 'policy_sources', 'internal_overrides', 'partner_feedback_precedents',
             'learned_clarifications', 'visual_frame_references', 'offer'}}
         complete = (not bool(evidence.get('additional_policy_present'))
+                    and evidence.get('landing_page', {}).get('complete', True)
                     and evidence.get('ocr_coverage', {}).get('status') not in {'partial', 'unavailable'})
         size = len(json.dumps(snapshot).encode())
         overflow = {}
@@ -234,7 +235,7 @@ async def persist_evidence(job_id: str, profile: OfferProfile, evidence: dict, v
                 # The independent reviewer can use the whole observation set, even
                 # when it exceeds the smaller feedback replay limit.
                 overflow = {'releaseEvidence': {key: snapshot[key] for key in (
-                    'media_type', 'submitted_ad_copy', 'audio_transcript', 'onscreen_text_ocr',
+                    'media_type', 'copy_kind', 'landing_page', 'submitted_ad_copy', 'audio_transcript', 'onscreen_text_ocr',
                     'visual_observations', 'ocr_coverage', 'silent_video', 'ocr_truncated') if key in snapshot}}
             # Truncated evidence must never serve as proof for automatic publication.
             snapshot = {'media_type': evidence['media_type'], 'summary': evidence_text(snapshot)[:12_000]}

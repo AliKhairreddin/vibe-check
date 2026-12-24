@@ -268,3 +268,100 @@ test('a publisher override can be saved and cleared independently of the default
   await expect(page.getByText('Approval mode saved for First.')).toBeVisible();
   expect(writes).toEqual([{ mode: 'automatic', expected_version: 0 }, { mode: null, expected_version: 1 }]);
 });
+
+test('publisher submits headline and URL lists independently and retries only rejected rows', async ({ page }) => {
+  const jobs: FormData[] = [];
+  await openQueue(page, 'publisher', []);
+  await page.route('**/api/client/fixture/reviews', async route => {
+    const request = route.request();
+    const body = new Response(request.postDataBuffer(), { headers: { 'content-type': request.headers()['content-type'] } });
+    const form = await body.formData();
+    jobs.push(form);
+    if (form.get('ad_copy') === 'Second headline') return route.fulfill({ status: 409, json: { detail: 'Test rejection' } });
+    await route.fulfill({ json: { job_id: String(jobs.length), status: 'queued' } });
+  });
+  await page.getByRole('button', { name: 'Uploads & progress' }).click();
+  await page.getByRole('button', { name: 'Headlines', exact: true }).click();
+  await page.getByLabel('Creative vertical').click();
+  await page.getByRole('option', { name: 'Active vertical', exact: true }).click();
+  const headlines = ['Compare {State} rates', 'Second headline', 'Compare ${City:CapitalizationType}$ quotes'];
+  await page.getByLabel('Ad headlines').fill(headlines.join('\n\n'));
+  for (const width of [1920, 390]) {
+    await page.setViewportSize({ width, height: 960 });
+    await expect(page.getByRole('button', { name: 'Submit 3 for review' })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  await page.getByRole('button', { name: 'Submit 3 for review' }).click();
+  await expect(page.getByLabel('Ad headlines')).toHaveValue('Second headline');
+  expect(jobs.map(job => job.get('ad_copy')).sort()).toEqual(headlines.sort());
+  expect(new Set(jobs.map(job => job.get('upload_group'))).size).toBe(1);
+  expect(jobs.every(job => job.get('copy_kind') === 'headline' && job.get('vertical') === 'auto-insurance')).toBe(true);
+  await page.getByRole('button', { name: 'Landing pages' }).click();
+  const urls = ['https://example.org/article', 'https://example.org/story?' + 'x'.repeat(150)];
+  const field = page.getByLabel('Landing page URLs');
+  await field.fill([urls[0], urls[0] + '#hash'].join('\n'));
+  await page.getByRole('button', { name: 'Submit 2 for review' }).click();
+  await expect(page.getByRole('alert')).toContainText('duplicate URL');
+  await field.fill(urls.join('\n'));
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.getByRole('button', { name: 'Submit 2 for review' }).click();
+  await expect(page.getByText(/2 of 2 submitted/)).toBeVisible();
+  expect(jobs.slice(3).map(job => job.get('landing_page_url')).sort()).toEqual(urls);
+  expect(jobs.slice(3).every(job => !job.has('ad_copy') && !job.has('creative'))).toBe(true);
+  expect(jobs[3].get('upload_group')).not.toBe(jobs[0].get('upload_group'));
+  await page.getByRole('button', { name: 'Ad copy', exact: true }).click();
+  await page.getByLabel('Ad copy', { exact: true }).fill('Line one\nLine two');
+  await page.getByRole('button', { name: 'Submit for review', exact: true }).click();
+  await expect(page.getByText(/1 of 1 submitted/)).toBeVisible();
+  expect(String(jobs[5].get('ad_copy')).replace(/\r/g, '')).toBe('Line one\nLine two');
+});
+
+test('publisher can select a group, inspect saved page evidence and read a long headline on phone and desktop', async ({ page }) => {
+  const headline = 'Compare quotes and policies in {State} before you switch auto insurance this year';
+  const reviews = batchReviews().map((item, i) => ({
+    ...item, batch_id: null, batch_source_label: null, upload_group: i < 2 ? 'pages' : 'headlines',
+    upload_index: i < 2 ? i : 0, released: false, created_at: 1800000000000 - i,
+    file_name: i < 2 ? 'Landing page: example.org/' + 'x'.repeat(60) + i : 'Headline: ' + headline.slice(0, 50),
+  }));
+  await openQueue(page, 'publisher', reviews);
+  await page.route('**/api/client/fixture/reviews/*/frames/page_01.jpg', route => route.fulfill({
+    contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a9kAAAAASUVORK5CYII=', 'base64'),
+  }));
+  await page.route('**/api/client/fixture/reviews/*', route => {
+    const review = reviews.find(r => route.request().url().endsWith('/' + r.job_id))!;
+    const landing = review.upload_group === 'pages';
+    const url = 'https://example.org/' + 'a'.repeat(200);
+    return route.fulfill({ json: {
+      client_id: 'fixture', display_name: 'Fixture Insurance', review,
+      evidence_frames: landing ? [{ filename: 'page_01.jpg', timestamp: null }] : [],
+      creative_text: { ad_copy: landing ? 'Page headline and disclosure' : headline, onscreen_text: landing ? 'Offer terms' : null },
+      report: { summary: review.preview.summary, findings: [], recommendations: [], landing_page: landing ? {
+        url, destination: url, captured_at: new Date().toISOString(), images_found: 1, images_read: 1, complete: true,
+      } : undefined },
+    } });
+  });
+  async function fits() {
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  for (const width of [390, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/client/reviews?surface=client');
+    await expect(page.getByRole('button', { name: /^Landing pages ·/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Headlines ·/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Select', exact: true }).click();
+    await page.getByRole('button', { name: 'Select all', exact: true }).click();
+    await expect(page.getByText('3 selected', { exact: true })).toBeVisible();
+    await fits();
+    await page.goto('/client/fixture/reviews/red?surface=client');
+    await page.getByText('Page text and text in images').click();
+    await expect(page.getByText('Offer terms')).toBeVisible();
+    await fits();
+    await page.getByRole('button', { name: 'View page_01.jpg' }).click();
+    await expect(page.getByRole('dialog').getByRole('img')).toBeVisible();
+    await fits();
+    await page.keyboard.press('Escape');
+    await page.goto('/client/fixture/reviews/green?surface=client');
+    await expect(page.getByRole('heading', { name: headline })).toBeVisible();
+    await fits();
+  }
+});

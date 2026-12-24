@@ -110,7 +110,8 @@ export const suspendPublisher = mutation({
   },
 });
 export const claimSubmission = mutation({
-  args: { ...secret, clientId: v.string(), publisherId: v.string(), jobId: v.string(), verticalId: v.optional(v.string()) }, returns: v.null(), handler: async (ctx, args) => {
+  args: { ...secret, clientId: v.string(), publisherId: v.string(), jobId: v.string(), verticalId: v.optional(v.string()),
+    uploadGroup: v.optional(v.string()), uploadIndex: v.optional(v.number()) }, returns: v.null(), handler: async (ctx, args) => {
     authorize(args.secret);
     if (args.verticalId && !(await selectedVertical(ctx, args.clientId, args.verticalId))?.enabled) throw new Error('This vertical is no longer active. Choose another vertical.');
     await requireBillingAccess(ctx, args.clientId);
@@ -129,7 +130,9 @@ export const claimSubmission = mutation({
     if (count.length >= limits.monthlyReviewLimit) throw new Error('Monthly review allowance reached. Contact your advertiser to upgrade.');
     await log(ctx, { actor: row.username, source: 'dashboard', advertiser: args.clientId, publisher: args.publisherId,
       action: 'Reserved submission', target: args.jobId, status: 202 });
-    await ctx.db.insert('publisherSubmissions', { clientId: args.clientId, publisherId: args.publisherId, jobId: args.jobId, createdAt: Date.now(), countsTowardUsage: true });
+    await ctx.db.insert('publisherSubmissions', { clientId: args.clientId, publisherId: args.publisherId, jobId: args.jobId,
+      ...(args.uploadGroup ? { uploadGroup: args.uploadGroup, uploadIndex: args.uploadIndex } : {}),
+      createdAt: Date.now(), countsTowardUsage: true });
     await projectSubmissionOwner(ctx, args.clientId, args.jobId, args.publisherId);
     return null;
   },
@@ -162,7 +165,10 @@ export const listSubmissions = query({
     return (await Promise.all(rows.filter(row => row.clientId === args.clientId).map(async row => {
       const review = await ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id', q => q.eq('jobId', row.jobId).eq('offerId', args.clientId)).unique();
       if (review?.deletedAt !== undefined || ((!review || review.withheld) && args.previewPublisherId !== row.publisherId)) return null;
-      return { released: Boolean(review && !review.withheld), jobId: row.jobId, publisherId: row.publisherId, vertical: review?.vertical ?? 'auto-insurance', createdAt: row.createdAt, fileName: review?.fileName ?? 'Preparing submission', status: review?.status ?? 'queued', progress: review?.progress ?? (review?.status === 'complete' ? 100 : 0), message: review?.message ?? (review?.status === 'complete' ? 'Review complete' : review?.status === 'failed' ? 'Review failed' : 'Preparing submission') };
+      return { released: Boolean(review && !review.withheld),
+        ...(review?.resultStatus && review.status === 'complete' ? { result: review.resultStatus } : {}),
+        ...(row.uploadGroup ? { uploadGroup: row.uploadGroup, uploadIndex: row.uploadIndex } : {}),
+        jobId: row.jobId, publisherId: row.publisherId, vertical: review?.vertical ?? 'auto-insurance', createdAt: row.createdAt, fileName: review?.fileName ?? 'Preparing submission', status: review?.status ?? 'queued', progress: review?.progress ?? (review?.status === 'complete' ? 100 : 0), message: review?.message ?? (review?.status === 'complete' ? 'Review complete' : review?.status === 'failed' ? 'Review failed' : 'Preparing submission') };
     }))).filter(Boolean);
   },
 });

@@ -155,10 +155,11 @@ export function runDemoRequest(state: DemoState, role: DemoRole, path: string, m
     if (state.reviews.length >= 80) fail(429, 'This demo has reached 80 reviews. Start a fresh demo to continue.');
     const selectedVertical = publisher ? allVerticals().find(row => row.verticalId === body.vertical && row.enabled) : undefined;
     if (publisher && !selectedVertical) fail(400, 'Choose an active vertical for these creatives.');
-    const copy = text(body.ad_copy, 5000);
+    const page = Boolean(text(body.landing_page_url));
+    const copy = page ? 'Simulated landing page. No web page was fetched.' : text(body.ad_copy, 5000);
     if (!copy && !text(body.file_name)) fail(400, 'Enter ad copy or choose a sample creative.');
     if (body.batch_id && !state.batches.some(b => b.batch_id === body.batch_id)) fail(404, 'Batch not found in this demo.');
-    const review = makeDemoReview(`demo-${nonce}`, now, { name: text(body.file_name, 160) || 'New copy review (demo)', copy: copy || 'Compare options. Rates and eligibility vary.',
+    const review = makeDemoReview(`demo-${nonce}`, now, { name: text(body.file_name, 160) || (page ? 'Landing page (demo)' : body.copy_kind === 'headline' ? 'Headline (demo)' : 'New copy review (demo)'), copy: copy || 'Compare options. Rates and eligibility vary.',
       offerIds: offerIds(), vertical: selectedVertical?.verticalId ?? (text(body.vertical) || 'auto-insurance'), batchId: text(body.batch_id) || undefined, itemId: text(body.batch_item_id) || undefined, creative: body.has_creative === true }, state.offers);
     state.reviews.unshift(review);
     const batch = state.batches.find(b => b.batch_id === body.batch_id);

@@ -72,6 +72,8 @@ const reviewValidator = v.object({
   verification: v.optional(v.any()),
   released: v.boolean(),
   batchComplete: v.boolean(),
+  uploadGroup: v.optional(v.string()),
+  uploadIndex: v.optional(v.number()),
   publisherId: v.optional(v.string()),
   aiStatus: v.union(v.literal("green"), v.literal("yellow"), v.literal("red")),
   effectiveStatus: v.union(v.literal("green"), v.literal("yellow"), v.literal("red")),
@@ -340,6 +342,9 @@ async function hydrateReviews(ctx: QueryCtx, args: Scope, rawStats: Doc<'reviewO
         verification: publicCheck(checks[index], true),
         batchComplete: !batchId || Boolean(batch && batch.items.length >= batch.expectedCount && batch.items.every(item => ['complete', 'failed', 'upload_failed'].includes(item.status))),
         ...(ownership[index] ? { publisherId: ownership[index]!.publisherId } : {}),
+        ...(ownership[index]?.uploadGroup ? {
+          uploadGroup: ownership[index]!.uploadGroup, uploadIndex: ownership[index]!.uploadIndex,
+        } : {}),
         aiStatus,
         effectiveStatus: effectiveStatus(aiStatus, decision),
         batchCreatedAt: batch?.createdAt ?? stat.createdAt,
@@ -534,7 +539,9 @@ export const getDetail = query({
       : null;
     const preview = reportPreview(report, aiStatus);
     return {
-      creativeText: creativeText(textEvidence?.evidence),
+      creativeText: creativeText(textEvidence?.evidence?.summary && textEvidence.evidence.media_type === 'landing_page'
+        ? (await ctx.db.query('approvalEvidence').withIndex('by_job', q => q.eq('jobId', args.jobId)).unique())?.evidence
+        : textEvidence?.evidence),
       evidenceFrames: (evidence?.frames ?? []).map((frame) => ({
         filename: frame.filename,
         timestamp: frame.timestamp ?? null,

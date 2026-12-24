@@ -179,6 +179,9 @@ export type AppliedPolicyOverride = {
 };
 
 export type OfferResult = {
+  landing_page?: {
+    url: string; destination: string; captured_at: string; images_found: number; images_read: number; complete: boolean;
+  } | null;
   offer_id: string;
   offer_name: string;
   guideline_version?: number | null;
@@ -265,6 +268,8 @@ export type ClientReviewItem = {
   batch_created_at: number;
   batch_id: string | null;
   batch_source_label: string | null;
+  upload_group?: string;
+  upload_index?: number;
   created_at: number;
   decision: ClientReviewDecision | null;
   file_name: string;

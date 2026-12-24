@@ -81,12 +81,14 @@ function CreativeMediaTrigger({
 }: CreativeMediaProps & { children?: ReactNode; filename?: string }) {
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const canOpen = Boolean(jobId && mediaKind !== 'copy_only');
-  const resolvedKind = mediaKind === 'copy_only'
+  const snapshot = mediaKind === 'copy_only' ? filename : undefined;
+  const canOpen = Boolean(jobId && (mediaKind !== 'copy_only' || snapshot));
+  const resolvedKind = snapshot ? 'image' : mediaKind === 'copy_only'
     ? null
     : mediaKind ?? inferMediaKind(fileName);
   const frameClassName = cn(
     'grid shrink-0 place-items-center overflow-hidden border bg-muted/40 text-muted-foreground',
+    snapshot && 'grid-cols-1 grid-rows-1 [&_img]:min-h-0 [&_img]:min-w-0 [&_img]:object-contain',
     className
   );
   const image = children ?? (
@@ -114,7 +116,7 @@ function CreativeMediaTrigger({
           frameClassName,
           'group/media relative cursor-pointer outline-none transition-shadow hover:ring-2 hover:ring-primary/35 focus-visible:ring-3 focus-visible:ring-ring/60'
         )}
-        aria-label={`${resolvedKind === 'image' ? 'View' : 'Play'} ${fileName || alt}`}
+        aria-label={`${resolvedKind === 'image' ? 'View' : 'Play'} ${snapshot || fileName || alt}`}
         title={`${resolvedKind === 'image' ? 'View' : 'Play'} in dashboard`}
         onClick={(event) => {
           event.preventDefault();
@@ -123,7 +125,8 @@ function CreativeMediaTrigger({
         }}
       >
         {image}
-        <span className="absolute inset-0 grid place-items-center bg-black/10 transition-colors group-hover/media:bg-black/25" aria-hidden="true">
+        <span className={cn('absolute inset-0 grid place-items-center bg-black/10 transition-colors group-hover/media:bg-black/25',
+          snapshot && 'place-items-end bg-transparent p-1 [&_span]:size-6')} aria-hidden="true">
           <span className="grid size-9 place-items-center rounded-full border border-white/70 bg-black/65 text-white shadow-lg transition-transform group-hover/media:scale-105">
             {resolvedKind === 'image' ? <Maximize2 className="size-4" /> : <Play className="ml-0.5 size-4 fill-current" />}
           </span>
@@ -134,7 +137,8 @@ function CreativeMediaTrigger({
           alt={alt}
           clientId={clientId}
           driveUrl={driveUrl}
-          fileName={fileName || alt}
+          fileName={snapshot || fileName || alt}
+          snapshot={snapshot}
           jobId={jobId}
           mediaKind={resolvedKind}
           onClose={closePlayer}
@@ -213,6 +217,7 @@ function CreativeMediaDialog({
   jobId,
   mediaKind,
   onClose,
+  snapshot,
   startSeconds,
 }: {
   alt: string;
@@ -222,6 +227,7 @@ function CreativeMediaDialog({
   jobId: string;
   mediaKind: Exclude<CreativeMediaKind, 'copy_only'> | null;
   onClose: () => void;
+  snapshot?: string;
   startSeconds?: number | null;
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -234,7 +240,7 @@ function CreativeMediaDialog({
     : resolvedKind === 'video'
       ? 'Video player'
       : 'Media viewer';
-  const sourceLabel = driveUrl ? 'the linked Google Drive file' : 'the stored creative';
+  const sourceLabel = snapshot ? 'the saved page capture' : driveUrl ? 'the linked Google Drive file' : 'the stored creative';
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -328,6 +334,10 @@ function CreativeMediaDialog({
               <source src={sourceUrl} />
               Your browser does not support video playback.
             </video>
+          ) : snapshot ? (
+            <div className="grid w-full min-w-0 place-items-center [&_img]:max-h-[70vh] [&_img]:object-contain">
+              <ProtectedCreativeImage alt={alt} clientId={clientId} filename={snapshot} jobId={jobId} />
+            </div>
           ) : resolvedKind === 'image' ? (
             <img
               src={sourceUrl}

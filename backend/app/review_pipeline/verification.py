@@ -19,7 +19,7 @@ from pydantic import ConfigDict
 
 from . import storage
 from .models import IssueBasis, OfferProfile, OfferVerticalPolicy
-from .review_standards import REVIEW_STANDARDS, review_criteria, supports_red, treatment
+from .review_standards import REVIEW_STANDARDS, observed_copy_issues, review_criteria, supports_red, treatment
 from .vertical_policy import compose_policy
 from .vision import select_frame_records
 
@@ -126,12 +126,18 @@ def policy_for(job):
     rules = [{'override_id': r.override_id, 'title': r.title, 'guidance': r.guidance} for r in base.internal_overrides if r.enabled]
     vertical_id = (row or {}).get('verticalId')
     return {'guidelines': base.official_guidelines, 'rules': rules,
-            'review_criteria': review_criteria(base.offer_id, vertical_id, rules)}
+            'review_criteria': review_criteria(base.offer_id, vertical_id, rules, base.official_guidelines)}
 
 
 def validate_evidence(job):
     evidence = job['evidence']
     kind = evidence.get('media_type')
+    if kind == 'landing_page':
+        page = evidence.get('landing_page') or {}
+        if (not page.get('complete') or not evidence.get('submitted_ad_copy', {}).get('text', '').strip()
+                or len(job['frames']) < page.get('images_found', 0)):
+            raise Incomplete('Incomplete landing page evidence')
+        return
     if kind == 'copy_only':
         if not evidence.get('submitted_ad_copy', {}).get('text', '').strip():
             raise Incomplete('Missing ad copy')
@@ -164,7 +170,8 @@ async def frame_content(client, frames):
         response = await client.get(frame['url'], timeout=20)
         response.raise_for_status()
         image = await asyncio.to_thread(image_url, response.content)
-        return [{'type': 'text', 'text': f"Sample at {frame['timestamp']} seconds"},
+        label = f"Sample at {frame['timestamp']} seconds" if frame.get('timestamp') is not None else 'Still image'
+        return [{'type': 'text', 'text': label},
                 {'type': 'image_url', 'image_url': {'url': image}}]
     # The first eight are sampled uniformly before finding-specific frames.
     # Retain those even when there are many findings.
@@ -236,10 +243,14 @@ evidence. Discard obsolete restrictions. The current policy controls even if the
             result.result = 'green'
             rule = 'No applicable restriction'
             result.evidence = 'No supported violation in the cited evidence.'
-            result.explanation = ('The proposed disclosure is optional.' if action == 'recommend'
+            result.explanation = ('The suggested change is advisory for this field.' if action == 'recommend'
                                   else 'The cited evidence does not establish a violation.')
         elif result.result == 'red' and not supports_red(result.category, result.confidence, policy['review_criteria']):
             result.result = 'yellow'
+    if result.result == 'green' and any(observed_copy_issues(evidence, policy['review_criteria'])):
+        if previous:
+            raise Incomplete('Unresolved explicit copy restriction')
+        recheck = True
     cost = (body.get('usage') or {}).get('cost')
     return {**result.model_dump(include={'result', 'explanation', 'evidence'}), 'rule': rule,
             **({'recheck': True} if recheck and previous is None else {}),
@@ -267,7 +278,9 @@ def verification_error(stage, exc):
 async def verify(job):
     validate_evidence(job)
     policy = policy_for(job)
-    evidence = {key: job['evidence'][key] for key in ('media_type', 'submitted_ad_copy', 'audio_transcript',
+    if job['evidence'].get('media_type') not in ('copy_only', 'landing_page'):
+        policy['review_criteria'].pop('acp_copy', None)
+    evidence = {key: job['evidence'][key] for key in ('media_type', 'copy_kind', 'landing_page', 'submitted_ad_copy', 'audio_transcript',
         'onscreen_text_ocr', 'visual_observations', 'ocr_coverage') if key in job['evidence']}
     async with httpx.AsyncClient() as client:
         stage = 'Evidence download'

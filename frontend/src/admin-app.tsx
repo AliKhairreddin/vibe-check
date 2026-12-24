@@ -76,7 +76,9 @@ import { ShareButton, SharedLinksPanel } from '@/components/share-controls';
 import { shareableReviewIds } from '@/lib/review-sharing';
 import { PlatformDashboard } from '@/components/platform-dashboard';
 import { AdminPlansPanel } from '@/components/admin-plans';
-import { Link2, Users } from 'lucide-react';
+import { LandingPageEvidence } from '@/components/landing-page-evidence';
+import { ReviewLines, splitReviewLines, validatePages } from '@/components/review-inputs';
+import { Globe, Heading, Link2, Users } from 'lucide-react';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -191,7 +193,7 @@ import {
   type Status,
 } from '@/lib/api';
 
-type CreativeSource = 'drive' | 'computer';
+type CreativeSource = 'drive' | 'computer' | 'headline' | 'page';
 type UploadPhase = 'pending' | 'uploading' | 'importing' | 'queued' | 'failed';
 
 type BatchItem = {
@@ -547,7 +549,10 @@ function ReviewWorkspace() {
   const [batchItems, setBatchItems] = useState<BatchItem[]>(loadActiveBatch);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
-  const adCopyLines = useMemo(() => splitAdCopyLines(adCopyText), [adCopyText]);
+  const [drafts, setDrafts] = useState({ headline: '', page: '' });
+  const lineKind = creativeSource === 'headline' || creativeSource === 'page' ? creativeSource : null;
+  const lineText = lineKind ? drafts[lineKind] : adCopyText;
+  const adCopyLines = useMemo(() => splitReviewLines(lineText), [lineText]);
 
   const selectedFolderList = useMemo(
     () => Array.from(selectedDriveFolders.keys()).sort(),
@@ -721,6 +726,14 @@ function ReviewWorkspace() {
       return;
     }
 
+    if (lineKind === 'page') {
+      const problem = validatePages(adCopyLines);
+      if (problem) { setSubmitError(problem); return; }
+    }
+    if (lineKind && !adCopyLines.length) {
+      setSubmitError(lineKind === 'page' ? 'Enter a landing page URL.' : 'Enter a headline.');
+      return;
+    }
     if (!creatives.length && !adCopyLines.length) {
       setSubmitError('Choose at least one creative or enter ad copy to review.');
       return;
@@ -735,14 +748,17 @@ function ReviewWorkspace() {
     sharedFields.set('offer_ids', JSON.stringify(selectedOffers.map((offer) => offer.offer_id)));
     sharedFields.set('vertical', selectedVertical);
     const batchId = (copyOnly ? adCopyLines.length : creatives.length) > 1 ? randomId() : undefined;
-    const batchSourceLabel = creativeSource === 'drive' && creatives.length
+    const batchSourceLabel = lineKind === 'page' ? 'Landing pages' : lineKind === 'headline' ? 'Headlines'
+      : creativeSource === 'drive' && creatives.length
       ? driveBatchSourceLabel(selectedDriveFolders, selectedDriveFileIds.size)
       : '';
     const nextItems: BatchItem[] = copyOnly
       ? adCopyLines.map((copy, index) => ({
           id: randomId(),
           batchId,
-          fileName: adCopyItemName(copy, index),
+          fileName: lineKind === 'page'
+            ? `Landing page ${index + 1}: ${new URL(copy).host}${new URL(copy).pathname}`.slice(0, 120)
+            : adCopyItemName(copy, index, lineKind === 'headline'),
           kind: 'ad_copy' as const,
           mediaKind: 'copy_only' as const,
           size: new Blob([copy]).size,
@@ -816,6 +832,7 @@ function ReviewWorkspace() {
                   file,
                   sceneDetection,
                   copyLine,
+                  lineKind,
                   batchId,
                   item.id
                 ),
@@ -867,11 +884,11 @@ function ReviewWorkspace() {
         <CardHeader>
           <CardTitle as="h1" className="text-xl">New review</CardTitle>
           <CardDescription>
-            Select creatives from Google Drive, upload from your computer, or review copy by itself.
+            Review files, ad copy, headlines or public landing pages.
           </CardDescription>
           <CardAction>
             <Badge variant="outline">
-              {selectionBadgeLabel(creativeCount, adCopyLines.length)}
+              {lineKind ? `${adCopyLines.length} selected` : selectionBadgeLabel(creativeCount, adCopyLines.length)}
             </Badge>
           </CardAction>
         </CardHeader>
@@ -933,7 +950,7 @@ function ReviewWorkspace() {
 
             <div className="grid gap-3">
               <Label>Ad creatives</Label>
-              <div className="grid grid-cols-2 gap-1 rounded-lg border bg-muted/40 p-1" role="group" aria-label="Creative source">
+              <div className="grid grid-cols-2 gap-1 rounded-lg border bg-muted/40 p-1 sm:grid-cols-4 max-sm:[&_button]:h-10 max-sm:[&_button]:px-1 max-sm:[&_button]:text-xs" role="group" aria-label="Creative source">
                 <Button
                   type="button"
                   variant={creativeSource === 'drive' ? 'selected' : 'ghost'}
@@ -959,9 +976,23 @@ function ReviewWorkspace() {
                   <Laptop />
                   This computer
                 </Button>
+                {(['headline', 'page'] as const).map(kind => (
+                  <Button key={kind} type="button" variant={lineKind === kind ? 'selected' : 'ghost'}
+                    aria-pressed={lineKind === kind} onClick={() => {
+                      setSelectedFiles([]);
+                      setSelectedDriveFolders(new Map());
+                      setSelectedDriveFileIds(new Set());
+                      setCreativeSource(kind);
+                      setSubmitError('');
+                    }}>
+                    {kind === 'page' ? <><Globe />Landing pages</> : <><Heading />Headlines</>}
+                  </Button>
+                ))}
               </div>
 
-              {creativeSource === 'drive' ? (
+              {lineKind ? <ReviewLines kind={lineKind} value={drafts[lineKind]}
+                onChange={value => setDrafts(current => ({ ...current, [lineKind]: value }))} />
+                : creativeSource === 'drive' ? (
                 <div>
                   <DriveBrowser
                     driveId={selectedDriveId}
@@ -1009,7 +1040,7 @@ function ReviewWorkspace() {
               )}
             </div>
 
-            <FormField label="Ad copy / platform captions" htmlFor="ad_copy">
+            {!lineKind && <FormField label="Ad copy / platform captions" htmlFor="ad_copy">
               <div className="grid gap-2">
                 <Textarea
                   id="ad_copy"
@@ -1025,7 +1056,7 @@ function ReviewWorkspace() {
                   creatives, the full text is attached to every selected creative.
                 </p>
               </div>
-            </FormField>
+            </FormField>}
 
             <details className="group rounded-lg border bg-muted/20">
               <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-3 text-sm font-medium [&::-webkit-details-marker]:hidden">
@@ -1099,7 +1130,7 @@ function ReviewWorkspace() {
 
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm text-muted-foreground">
-                {submissionHint(creativeCount, adCopyLines.length)}
+                {lineKind ? 'Each line gets a separate review.' : submissionHint(creativeCount, adCopyLines.length)}
               </p>
               <Button
                 type="submit"
@@ -2954,6 +2985,7 @@ function ReportPage() {
         </CardContent>
       </Card>
 
+      {activeOffer.landing_page && <LandingPageEvidence page={activeOffer.landing_page} jobId={jobId} frames={evidenceQuery.data?.frames ?? []} />}
       <Card>
         <CardHeader>
           <CardTitle className="text-xl">Findings with creative evidence</CardTitle>
@@ -2970,7 +3002,9 @@ function ReportPage() {
                   driveUrl={linkedSources.find((source) => source.kind === 'google_drive_file')?.url}
                   fileName={statusQuery.data?.file_name}
                   finding={finding}
-                  frame={nearestReviewEvidenceFrame(
+                  frame={activeOffer.landing_page
+                    ? evidenceQuery.data?.frames.find(frame => finding.evidence.includes(frame.filename)) ?? null
+                    : nearestReviewEvidenceFrame(
                     evidenceQuery.data?.frames ?? [],
                     finding.timestamp_start
                   )}
@@ -3721,7 +3755,8 @@ function buildReviewForm(
   source: FormData,
   creative: File | null,
   sceneDetection: boolean,
-  adCopyOverride?: string,
+  adCopyOverride: string | undefined,
+  lineKind: 'page' | 'headline' | null,
   batchId?: string,
   batchItemId?: string
 ) {
@@ -3738,8 +3773,10 @@ function buildReviewForm(
     'vertical',
     'frame_interval_seconds',
   ]) {
+    if (lineKind && key === 'manual_transcript') continue;
     if (key === 'ad_copy' && adCopyOverride !== undefined) {
-      form.append(key, adCopyOverride);
+      form.append(lineKind === 'page' ? 'landing_page_url' : 'ad_copy', adCopyOverride);
+      if (lineKind === 'headline') form.set('copy_kind', 'headline');
       continue;
     }
     const value = source.get(key);
@@ -3840,21 +3877,14 @@ async function runWithConcurrency<T>(
   );
 }
 
-function splitAdCopyLines(value: string) {
-  return value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-function adCopyItemName(copy: string, index: number) {
+function adCopyItemName(copy: string, index: number, headline = false) {
   const preview = copy.replace(/\s+/g, ' ').trim();
   if (!preview) return `Ad copy ${index + 1}`;
   const trimmed =
     preview.length > AD_COPY_PREVIEW_LENGTH
       ? `${preview.slice(0, AD_COPY_PREVIEW_LENGTH - 3).trim()}...`
       : preview;
-  return `Ad copy ${index + 1}: ${trimmed}`;
+  return `${headline ? 'Headline' : 'Ad copy'} ${index + 1}: ${trimmed}`;
 }
 
 function selectionBadgeLabel(creativeCount: number, copyLineCount: number) {

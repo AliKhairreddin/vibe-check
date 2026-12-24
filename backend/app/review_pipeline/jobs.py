@@ -1,9 +1,9 @@
 from __future__ import annotations
-import asyncio, contextlib, logging, shutil, anyio
+import asyncio, contextlib, logging, re, shutil, anyio
 from functools import partial
 from pathlib import Path
 from .media import MediaKind, image_metadata, prepare_image_frame
-from .models import ComplianceReport, Finding, JobStatus, OfferComplianceResult, OfferOutcome, OfferProfile, ReviewRequestMeta
+from .models import ComplianceReport, Finding, JobStatus, LandingPageSnapshot, OfferComplianceResult, OfferOutcome, OfferProfile, ReviewRequestMeta
 from .offer_catalog import offer_sort_key
 from .automation_storage import (
     record_review_automation_job_result,
@@ -29,6 +29,7 @@ from .guidelines import build_internal_override_context, build_policy_context, b
 from .enforcement import enforce_consequence_based_red
 from .ocr import OcrResult, run_ocr
 from .vision import observe_frames_with_openrouter
+from .landing_pages import capture_page
 from .llm import review_with_openrouter
 from .timing import ProcessingTimer
 from .partner_api import persist_api_evidence
@@ -134,13 +135,16 @@ def build_review_evidence(
             'vertical': meta.vertical,
         },
         'source_definitions': {
-            'ad_copy': 'Submitted platform caption/body text from the form only.',
+            'ad_copy': ('Extracted landing page text including headings, links and disclosures.' if meta.landing_page_url
+                        else 'Standalone headline.' if meta.copy_kind == 'headline'
+                        else 'Submitted platform caption/body text from the form only.'),
             'audio': 'Spoken words from the extracted or manually supplied audio transcript only.',
             'onscreen_text': 'Text detected inside creative frames by OCR only.',
             'visual': 'Non-text visual creative elements observed from sampled image/video frames.',
             'policy': 'Supplied saved or pasted policy/guideline text.',
         },
-        'media_type': media_kind,
+        'media_type': 'landing_page' if meta.landing_page_url else media_kind,
+        **({'copy_kind': meta.copy_kind} if media_kind == 'copy_only' and not meta.landing_page_url else {}),
         'submitted_ad_copy': {
             'present': meta.has_ad_copy,
             'text': meta.ad_copy,
@@ -226,6 +230,45 @@ def _validate_applied_overrides(report:ComplianceReport, profile:OfferProfile)->
         )
 
 
+async def _check_copy_rewrite(report, evidence, profile, context, model):
+    """Publish at most one replacement. Review it as a fresh submission, without recursion."""
+    candidate = report.safe_rewrite.ad_copy.strip()
+    report.safe_rewrite.ad_copy = ''
+    report.safe_rewrite.onscreen_text = []
+    if not report.findings:
+        return
+    for finding in report.findings:
+        # Direct instructions are useful even if no replacement passes. Withhold
+        # proposed copy and examples until we can check a single final version.
+        fix = finding.suggested_fix
+        if (fix == candidate or re.search(r'''["“”‘’']|e\.g\.|for example|such as|\blike\b|instead write|rewrite as''', fix, re.I)
+                or not re.match(r'^(remove|verify|clarify|omit|cite|substantiate|avoid|document|provide|include|add)\b', fix, re.I)):
+            finding.suggested_fix = 'Remove the flagged wording or revise it to address the cited rule.'
+    if (not candidate or candidate == evidence['submitted_ad_copy']['text'].strip()
+            or (evidence.get('copy_kind') == 'headline' and len(candidate.splitlines()) != 1)):
+        return
+    token = r'\$?\{[\w:.-]+\}\$?'
+    if sorted(re.findall(token, candidate)) != sorted(re.findall(token, evidence['submitted_ad_copy']['text'])):
+        return
+    replacement = {**evidence, 'submitted_ad_copy': {'present': True, 'text': candidate}}
+    try:
+        async with asyncio.timeout(90):
+            checked = await review_with_openrouter(replacement, model)
+            _validate_applied_overrides(checked, profile)
+            if context.get('lessons'):
+                checked, _ = await learning.guarded_review(replacement, profile, context['lessons'], checked, model)
+                _validate_applied_overrides(checked, profile)
+        if (checked.overall_status != 'green' or checked.findings or not checked.source_results.ad_copy
+                or checked.source_results.ad_copy.status != 'green'):
+            return
+    except Exception:
+        logger.warning('Rewrite check unavailable for %s. Withholding replacement.', profile.offer_id)
+        return
+    report.safe_rewrite.ad_copy = candidate
+    for finding in report.findings:
+        finding.suggested_fix = candidate
+
+
 async def _review_offer(
     profile:OfferProfile,
     media_kind:MediaKind,
@@ -238,6 +281,7 @@ async def _review_offer(
     job_id:str = '',
     ocr_coverage:dict | None = None,
     silent_video:bool = False,
+    landing_page:dict | None = None,
 )->OfferComplianceResult:
     policy_text,policy_sources=build_policy_context(meta.policy_text, profile)
     # Raw disagreements no longer bypass the tested, versioned learning process.
@@ -261,6 +305,9 @@ async def _review_offer(
         partner_feedback_precedents,
         ocr_coverage,
     )
+    if landing_page:
+        # Source links belong in the report, never in a model prompt.
+        evidence['landing_page'] = {k: v for k, v in landing_page.items() if k not in {'url', 'destination'}}
     try:
         report=await review_with_openrouter(evidence, meta.model)
     except Exception:
@@ -274,6 +321,24 @@ async def _review_offer(
         report,applied_learning=await learning.apply_learning(evidence, profile, report, learning_context, meta.model)
     report.learning_version=int(learning_context.get('version', 0)) if not meta.policy_text.strip() and not scoped_policy else 0
     report.applied_learning=applied_learning
+    if media_kind == 'copy_only' and not landing_page and not meta.live_scan_kind:
+        await _check_copy_rewrite(report, evidence, profile, learning_context if not meta.policy_text.strip() else {}, meta.model)
+    if landing_page:
+        report.safe_rewrite.ad_copy = ''
+        report.safe_rewrite.onscreen_text = []
+        report.landing_page = LandingPageSnapshot.model_validate(landing_page)
+        if not landing_page['complete']:
+            report.limitations.append('Some page images could not be fully reviewed. Inspect them manually.')
+            if report.overall_status == 'green':
+                report.overall_status = 'yellow'
+                report.summary = 'Review the remaining landing page images manually before release.'
+                report.findings.append(Finding(source='visual', severity='medium', confidence='medium',
+                    evidence='Some landing page images were unavailable or unreadable.',
+                    policy_reason='The page could not be checked in full against the visual rules.',
+                    suggested_fix=report.summary))
+                if report.source_results.ad_copy:
+                    report.source_results.ad_copy.status = 'yellow'
+                    report.source_results.ad_copy.summary = report.summary
     if job_id:
         await learning.persist_evidence(job_id, profile, {**evidence, 'silent_video':silent_video, 'ocr_truncated':len(ocr)>200, 'additional_policy_present':bool(meta.policy_text.strip()) or scoped_policy}, report.learning_version)
     report.offer_id=profile.offer_id
@@ -301,6 +366,10 @@ async def _review_offer(
             report.limitations.append(limitation)
     _validate_applied_overrides(report, profile)
     enforce_consequence_based_red(report, profile)
+    if media_kind == 'copy_only' and report.source_results.ad_copy:
+        if report.source_results.ad_copy.status != report.overall_status:
+            report.source_results.ad_copy.status = report.overall_status
+            report.source_results.ad_copy.summary = report.summary
     report.internal_disposition=_internal_disposition(report)
     if ((ocr_coverage or {}).get('status') in {'partial', 'unavailable'}
             and report.internal_disposition in {'clear', 'accepted_with_override'}):
@@ -407,7 +476,28 @@ async def process_job(job_id:str, media_path:Path|None, media_kind:MediaKind, me
         if selected_meta is not meta:
             meta = selected_meta
             write_json(jd/'request.json', meta.model_dump(mode='json'))
-        if media_kind == 'copy_only':
+        landing_page = None
+        if meta.landing_page_url:
+            await _set_status(job_id, JobStatus.extracting_frames, 15, 'Reading landing page and images')
+            with timer.stage('capture_page'):
+                text, frames, landing_page = await capture_page(meta.landing_page_url, jd/'frames')
+            meta = meta.model_copy(update={'ad_copy': text})
+            transcript = {'source': 'not_applicable', 'chunks': []}
+            if frames:
+                await _set_status(job_id, JobStatus.running_ocr, 45, 'Reading text in page images')
+                ocr_result = await _timed_thread_call(timer, 'ocr', run_ocr, jd/'frames', frames)
+            ocr = ocr_result.rows
+            await _set_status(job_id, JobStatus.analyzing_visuals, 65, 'Inspecting landing page images')
+            with timer.stage('vision_analysis'):
+                visual_observations = await observe_frames_with_openrouter(jd/'frames', frames, ocr)
+            observed = {o.get('filename') for o in visual_observations.get('observations', [])}
+            if frames and (ocr_result.coverage()['status'] != 'complete'
+                           or any(f['filename'] not in observed for f in frames)):
+                landing_page['complete'] = False
+            evidence_note = ('Static HTML and up to six page images were checked. Scripts, embedded pages, '
+                             'video, CSS backgrounds and click-through destinations were not inspected.')
+            await _set_status(job_id, JobStatus.reviewing_with_llm, 88, 'Reviewing landing page')
+        elif media_kind == 'copy_only':
             with timer.stage('prepare_copy_only_evidence'):
                 frames=[]
                 ocr=[]
@@ -489,6 +579,7 @@ async def process_job(job_id:str, media_path:Path|None, media_kind:MediaKind, me
                     evidence_note,
                     job_id=job_id,
                     ocr_coverage=ocr_result.coverage(),
+                    landing_page=landing_page,
                     silent_video=bool(media_metadata.get('streams')) and all(
                         stream.get('codec_type') != 'audio' for stream in media_metadata['streams']),
                 )

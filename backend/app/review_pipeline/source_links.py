@@ -142,6 +142,6 @@ def resolve_review_sources(
             return ReviewSources(sources=[cached])
     if record.has_creative:
         sources.append(_resolve_creative_source(record, drive_client))
-    if record.has_ad_copy:
+    if record.has_ad_copy and not record.file_name.startswith(('Landing page: ', 'Headline: ')):
         sources.append(_spreadsheet_source(checked_at))
     return ReviewSources(sources=sources)

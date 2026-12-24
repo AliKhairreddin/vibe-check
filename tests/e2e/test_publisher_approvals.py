@@ -20,10 +20,11 @@ def test_one_publisher_uses_automatic_inside_manual_advertiser(monkeypatch):
                 'evidence': 'Fixture', 'explanation': 'Checked', 'durationMs': 1}
     monkeypatch.setattr(verification, 'assess', assess)
 
-    def submit(publisher_id, color):
+    def submit(publisher_id, color, group, index):
         job = uuid4().hex
         storage._convex_call('mutation', 'workspaces:claimSubmission', {
-            'clientId': 'acp', 'publisherId': publisher_id, 'jobId': job, 'verticalId': 'auto-insurance'})
+            'clientId': 'acp', 'publisherId': publisher_id, 'jobId': job, 'verticalId': 'auto-insurance',
+            'uploadGroup': group, 'uploadIndex': index})
         storage.set_status(job, JobStatus.complete, 100, file_name='Copy', has_creative=False, offer_ids=['acp'])
         storage.set_report(job, {'offer_id': 'acp', 'overall_status': color, 'summary': 'Checked', 'findings': []})
         storage._convex_call('mutation', 'learning:saveEvidence', {'jobId': job, 'offerId': 'acp', 'guidelineVersion': 1,
@@ -54,7 +55,17 @@ def test_one_publisher_uses_automatic_inside_manual_advertiser(monkeypatch):
                     assert activated.status_code == 200
                     assert (await team.put(path, json=edit)).status_code == 403
                     owner = invite['publisher_id']
-                    jobs = [submit(owner, color) for color in ('green', 'red', 'yellow')]
+                    group = uuid4().hex
+                    colors = ['green', 'red', 'yellow']
+                    jobs = [submit(owner, color, group, i) for i, color in enumerate(colors)]
+                    submissions = (await team.get(base + '/submissions')).json()
+                    assert sorted((row['uploadGroup'], row['uploadIndex'], row['result']) for row in submissions) == [
+                        (group, i, color) for i, color in enumerate(colors)]
+                    page = (await team.get(base + '/reviews?view=queue')).json()
+                    assert page['summary']['groups'] == 1
+                    queue = page['reviews']
+                    assert sorted((row['upload_group'], row['upload_index'], row['job_id']) for row in queue) == [
+                        (group, i, job) for i, job in enumerate(jobs)]
                     assert not storage.get_client_review_detail('acp', 'acp', jobs[0])
                     released = await team.post(base + '/reviews/release',
                         json={'job_ids': jobs, 'offer_ids': ['acp'], 'confirmed': True})

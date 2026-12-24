@@ -15,6 +15,7 @@ export const readModels: Record<string, ResponseSchema> = {
     "rationale": {"default": "", "type": "string"},
   } },
   "ComplianceReport": { type: "object", properties: {
+    "landing_page": {"anyOf": [{"$ref": "#/$defs/LandingPageSnapshot"}, {"type": "null"}], "default": null},
     "offer_id": {"default": "acp", "type": "string"},
     "offer_name": {"default": "ACP", "type": "string"},
     "guideline_version": {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": null},
@@ -79,7 +80,16 @@ export const readModels: Record<string, ResponseSchema> = {
     "vertical": {"default": "auto-insurance", "pattern": "^(?:auto\\-insurance|home\\-insurance|health\\-insurance|medicare|life\\-insurance|final\\-expense|renters\\-insurance|pet\\-insurance|business\\-insurance|travel\\-insurance|disability\\-insurance|dental\\-insurance|personal\\-loans|business\\-loans|mortgage|mortgage\\-refinance|debt\\-relief|credit\\-repair|credit\\-cards|banking|investing|tax\\-services|solar|roofing|hvac|windows\\-doors|bathroom\\-remodeling|kitchen\\-remodeling|home\\-warranty|home\\-security|plumbing|electrical|pest\\-control|landscaping|cleaning|moving|auto\\-warranty|auto\\-sales|auto\\-financing|auto\\-repair|personal\\-injury|mass\\-tort|legal\\-services|healthcare|telehealth|dental\\-care|senior\\-care|fitness|weight\\-management|supplements|beauty|real\\-estate|education|employment|travel|ecommerce|software|business\\-services|internet\\-telecom|entertainment|nonprofit|custom-[a-z0-9][a-z0-9-]{0,72})$", "type": "string"},
   } },
   "JobStatus": {"enum": ["queued", "downloading_from_drive", "processing_video", "processing_image", "extracting_audio", "extracting_frames", "running_ocr", "analyzing_visuals", "preparing_transcript", "reviewing_with_llm", "complete", "failed"], "type": "string"},
+  "LandingPageSnapshot": { type: "object", properties: {
+    "url": {"type": "string"},
+    "destination": {"type": "string"},
+    "captured_at": {"type": "string"},
+    "images_found": {"type": "integer"},
+    "images_read": {"type": "integer"},
+    "complete": {"type": "boolean"},
+  } },
   "OfferComplianceResult": { type: "object", properties: {
+    "landing_page": {"anyOf": [{"$ref": "#/$defs/LandingPageSnapshot"}, {"type": "null"}], "default": null},
     "offer_id": {"default": "acp", "type": "string"},
     "offer_name": {"default": "ACP", "type": "string"},
     "guideline_version": {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": null},

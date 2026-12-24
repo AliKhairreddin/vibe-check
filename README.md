@@ -25,7 +25,9 @@ The system is intentionally hybrid:
 
 ## What It Does
 
-- Accepts MP4, JPG, PNG, WebP, or one copy-only review per non-empty input line.
+- Accepts MP4, JPG, PNG and WebP creatives. Publishers can also submit standalone headlines or public HTTPS landing pages in batches of up to 300, one item per non-empty line. Ad copy keeps multiple paragraphs together.
+- Reviews static HTML text and up to six content images on each landing page, including OCR and visual observations. Requests follow validated public HTTPS redirects. The worker skips scripts, linked pages, interactive states and layout. Pages that cannot be read fail explicitly. Incomplete image coverage requires review.
+- Saves each submitted page snapshot as private review evidence. Reading a report reuses that capture. Submit the URL again to review a changed page. Avoid signed URLs, private links and credentials.
 - Extracts media metadata with `ffprobe`, audio and frames with `ffmpeg`, and OCR-ready imagery with Pillow/OpenCV.
 - Runs PaddleOCR PP-OCRv6 small, timestamped speech-to-text, and a capped sampled-frame vision pass.
 - Produces strict JSON reports with separate creative and ad-copy results.

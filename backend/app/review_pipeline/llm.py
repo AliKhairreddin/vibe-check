@@ -7,10 +7,10 @@ import httpx
 from pydantic import ValidationError
 
 from .language import first_han_script_field
-from .models import ComplianceReport, LLMComplianceResult
+from .models import ComplianceReport, Finding, LLMComplianceResult
 from .openrouter_routing import provider_preferences
 from .prompts import SYSTEM_PROMPT, build_user_prompt
-from .review_standards import review_criteria, supports_red, treatment
+from .review_standards import headline_advice, observed_copy_issues, review_criteria, supports_red, treatment
 
 STATUS_ALIASES = {
     'green': 'green',
@@ -720,6 +720,9 @@ def normalize_report_semantics(
     changed = False
     evidence = evidence or {}
     criteria = evidence.get('review_criteria', {})
+    advice = headline_advice(evidence, criteria)
+    if advice and advice not in report.recommendations:
+        report.recommendations.append(advice)
     retained = []
     removed_sources = set()
     for index, finding in enumerate(report.findings):
@@ -735,6 +738,8 @@ def normalize_report_semantics(
             suggestion = finding.suggested_fix.strip()
             if action == 'recommend' and category == 'average_expenditure':
                 suggestion = 'Consider adding the current average expenditure alongside the monthly rate.'
+            elif action == 'recommend' and advice:
+                suggestion = advice
             if action != 'omit' and suggestion and suggestion not in report.recommendations:
                 report.recommendations.append(suggestion)
             if action != 'keep':
@@ -764,6 +769,13 @@ def normalize_report_semantics(
             finding.controlling_internal_rule_id=None
             changed=True
 
+    for phrase, reason, fix in observed_copy_issues(evidence, criteria):
+        keyword = 'numeric age' if 'numeric age' in reason else 'median' if 'median' in reason else phrase.casefold()
+        if any(keyword in f.policy_reason.casefold() for f in retained):
+            continue
+        retained.append(Finding(severity='medium', source='ad_copy', confidence='high',
+                                evidence=phrase, policy_reason=reason, suggested_fix=fix))
+        changed = True
     report.findings = retained
     if removed_sources:
         # A discarded claim can also be repeated in summaries and proposed rewrites.
@@ -799,10 +811,18 @@ def normalize_report_semantics(
             'yellow':'This review needs an edit or human review under the effective policy.',
             'red':'This review identifies a severe-consequence issue under the effective policy.',
         }[expected_status]
+        if evidence.get('media_type') in {'copy_only', 'landing_page'}:
+            if expected_status == 'green':
+                report.summary = 'No policy issues were identified in the submitted content.'
+            elif expected_status == 'yellow' and report.findings:
+                report.summary = report.findings[0].policy_reason
         changed=True
 
+    standalone = evidence.get('media_type') in {'landing_page', 'copy_only'}
+    if standalone:
+        report.source_results.creative = None
     source_findings={
-        'ad_copy':[finding for finding in report.findings if finding.source == 'ad_copy'],
+        'ad_copy':report.findings if standalone else [finding for finding in report.findings if finding.source == 'ad_copy'],
         'creative':[finding for finding in report.findings if finding.source != 'ad_copy'],
     }
     for source_name,source_result in (
@@ -854,7 +874,9 @@ async def review_with_openrouter(evidence:dict, model:str|None=None)->Compliance
     selected_model=model or os.getenv('OPENROUTER_MODEL','deepseek/deepseek-v4-flash')
     offer = evidence.get('offer', {})
     evidence = {**evidence, 'review_criteria': review_criteria(
-        offer.get('offer_id'), offer.get('vertical'), evidence.get('internal_overrides', []))}
+        offer.get('offer_id'), offer.get('vertical'), evidence.get('internal_overrides', []), evidence.get('policy_text', ''))}
+    if evidence.get('media_type') not in ('copy_only', 'landing_page'):
+        evidence['review_criteria'].pop('acp_copy', None)
     messages=[
         {'role':'system','content':SYSTEM_PROMPT},
         {'role':'user','content':build_user_prompt(evidence)},

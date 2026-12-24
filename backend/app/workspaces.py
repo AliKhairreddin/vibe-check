@@ -169,7 +169,8 @@ def check_upload_owner(context: dict | None, metadata: dict):
 
 def claim_submission(context: dict | None, job_id: str):
     if context:
-        call('claimSubmission', {k: context[k] for k in ('clientId', 'publisherId')} | {'jobId': job_id} | ({'verticalId': context['verticalId']} if context.get('verticalId') else {}), mutation=True)
+        args = {k: context[k] for k in ('clientId', 'publisherId', 'verticalId', 'uploadGroup', 'uploadIndex') if k in context}
+        call('claimSubmission', {**args, 'jobId': job_id}, mutation=True)
 
 
 def release_unstarted_submission(context: dict | None, job_id: str):

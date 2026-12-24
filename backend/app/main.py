@@ -15,6 +15,7 @@ from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from . import workspaces, platform_monitoring, release_emails, partner_approvals
+from .review_pipeline.landing_pages import page_url
 from .review_pipeline.limits import MAX_BATCH_ITEMS, MAX_BATCHES_PER_LOOKUP
 from .review_pipeline.models import (
     BatchReviewContext,
@@ -274,8 +275,8 @@ def start_background_task(coroutine)->None:
     task.add_done_callback(background_tasks.discard)
 
 
-def copy_review_file_name(ad_copy: str) -> str:
-    prefix = 'Ad copy: '
+def copy_review_file_name(ad_copy: str, *, headline: bool = False) -> str:
+    prefix = 'Headline: ' if headline else 'Ad copy: '
     preview = ' '.join(ad_copy.split())
     if not preview:
         return 'Ad copy'
@@ -1280,6 +1281,7 @@ def public_client_review(value:dict, *, advertiser=False)->dict:
         'batch_created_at':value.get('batchCreatedAt') or value.get('createdAt'),
         'batch_id':value.get('batchId'),
         'batch_source_label':value.get('batchSourceLabel'),
+        **({'upload_group':value['uploadGroup'], 'upload_index':value.get('uploadIndex')} if value.get('uploadGroup') else {}),
         'created_at':value.get('createdAt'),
         'decision':({
             'decided_at':decision.get('decidedAt'),
@@ -3044,8 +3046,30 @@ async def run_saved_review_automation(automation_id:str, request:Request):
 
 @app.post('/api/client/{client_id}/reviews', response_model=JobRecord)
 @app.post('/api/reviews', response_model=JobRecord)
-async def create_review(request:Request, creative:UploadFile|None=File(None), video:UploadFile|None=File(None), ad_copy:str=Form(''), policy_text:str=Form(''), notes:str=Form(''), manual_transcript:str=Form(''), model:str=Form(''), frame_interval_seconds:float=Form(1.0), scene_detection:bool=Form(False), batch_id:str=Form(''), batch_item_id:str=Form(''), offer_ids:str=Form(''), vertical:str=Form('')):
+async def create_review(request:Request, creative:UploadFile|None=File(None), video:UploadFile|None=File(None), ad_copy:str=Form(''), policy_text:str=Form(''), notes:str=Form(''), manual_transcript:str=Form(''), model:str=Form(''), frame_interval_seconds:float=Form(1.0), scene_detection:bool=Form(False), batch_id:str=Form(''), batch_item_id:str=Form(''), offer_ids:str=Form(''), vertical:str=Form(''),
+                        copy_kind:str=Form('ad_copy'), landing_page_url:str=Form(''),
+                        upload_group:str=Form(''), upload_index:int=Form(0)):
     context=workspaces.upload_context(request)
+    landing_page_url = landing_page_url.strip()
+    if context and upload_group and (landing_page_url or copy_kind == 'headline'):
+        if not re.fullmatch(r'[0-9a-f]{32}', upload_group) or not 0 <= upload_index < MAX_BATCH_ITEMS:
+            raise HTTPException(400, 'Invalid submission group.')
+        # Grouping is presentation-only, never authority to mutate or release a batch.
+        group = uuid.uuid5(uuid.NAMESPACE_URL, f"{context['publisherId']}:{copy_kind}:{upload_group}").hex
+        context.update(uploadGroup=group, uploadIndex=upload_index)
+    page_name = ''
+    if copy_kind not in ('ad_copy', 'headline'):
+        raise HTTPException(400, 'Unknown copy type.')
+    if landing_page_url:
+        if creative or video or ad_copy.strip() or manual_transcript.strip() or copy_kind != 'ad_copy':
+            raise HTTPException(400, 'Submit a landing page separately from creative files and ad copy.')
+        try:
+            url = page_url(landing_page_url)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        page_name = f'Landing page: {url.host}{url.path}'[:COPY_LABEL_MAX_LENGTH]
+    if copy_kind == 'headline' and (creative or video or len(ad_copy.strip().splitlines()) != 1):
+        raise HTTPException(400, 'Submit one standalone headline per review.')
     if context:
         policy_text,model,batch_id,batch_item_id,offer_ids='', '', '', '', context['offerId']
     upload=creative or video
@@ -3054,13 +3078,15 @@ async def create_review(request:Request, creative:UploadFile|None=File(None), vi
     meta=meta.model_copy(update={'vertical':parse_review_vertical(vertical or ('auto-insurance' if not context else '')), **({'publisher_id':context['publisherId']} if context else {}),
         **({'vertical_policy_version':selected_policy['version'], 'vertical_policy_name':selected_policy['name'], 'vertical_uses_default':selected_policy['includeDefault']} if selected_policy else {})})
     if upload is None:
+        meta = meta.model_copy(update={'landing_page_url': landing_page_url, 'copy_kind': copy_kind})
         if not meta.has_ad_copy:
             raise HTTPException(400, 'Choose a creative file or enter ad copy to review.')
         job_id=uuid.uuid4().hex; jd=job_dir(job_id)
         (jd/'request.json').write_text(meta.model_dump_json(indent=2), encoding='utf-8')
         workspaces.claim_submission(context, job_id)
         try:
-            rec=await enqueue_job(job_id, None, 'copy_only', meta, copy_review_file_name(meta.ad_copy))
+            name = page_name or copy_review_file_name(meta.ad_copy, headline=copy_kind == 'headline')
+            rec=await enqueue_job(job_id, None, 'copy_only', meta, name)
         except Exception:
             workspaces.release_unstarted_submission(context, job_id)
             raise
