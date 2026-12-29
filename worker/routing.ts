@@ -122,6 +122,7 @@ export function isAdminPagePath(pathname: string): boolean {
     || pathname === '/settings'
     || pathname === '/learning'
     || pathname === '/activity'
+    || pathname === '/organizations'
     || pathname === '/shares'
     || pathname === '/publisher'
     || pathname.startsWith('/reviews/')

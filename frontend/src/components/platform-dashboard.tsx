@@ -1,4 +1,4 @@
-import { pageUrl } from '@/lib/demo';
+import { isDemo, pageUrl } from '@/lib/demo';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Activity, ArrowUpRight, Building2, CheckCircle2, Copy, Cpu, Database, Gauge, HardDrive, LoaderCircle, RefreshCw, Users } from 'lucide-react';
@@ -42,6 +42,7 @@ export function PlatformDashboard() {
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Platform overview</h1>
         <p className="mt-1 text-sm text-muted-foreground">Service health and activity across advertisers and publishers.</p>
       </div>
+      {!isDemo() && <a href={pageUrl('/organizations')} aria-label="Organizations" className={buttonVariants({variant: 'outline', className: 'ml-auto max-sm:size-10'})}><Building2 /><span className="hidden sm:inline">Organizations</span></a>}
       <Button variant="outline" className="max-sm:size-10" aria-label="Refresh platform overview" onClick={() => void query.refetch()} disabled={query.isFetching}>
         <RefreshCw className={query.isFetching ? 'animate-spin' : ''} /><span className="hidden sm:inline">Refresh</span>
       </Button>

@@ -27,6 +27,7 @@ import type * as crons from "../crons.js";
 import type * as demo from "../demo.js";
 import type * as demoData from "../demoData.js";
 import type * as demoEngine from "../demoEngine.js";
+import type * as directory from "../directory.js";
 import type * as http from "../http.js";
 import type * as learning from "../learning.js";
 import type * as learningTypes from "../learningTypes.js";
@@ -86,6 +87,7 @@ declare const fullApi: ApiFromModules<{
   demo: typeof demo;
   demoData: typeof demoData;
   demoEngine: typeof demoEngine;
+  directory: typeof directory;
   http: typeof http;
   learning: typeof learning;
   learningTypes: typeof learningTypes;

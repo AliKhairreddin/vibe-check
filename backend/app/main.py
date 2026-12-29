@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
-from . import workspaces, platform_monitoring, release_emails, partner_approvals
+from . import workspaces, platform_monitoring, release_emails, partner_approvals, directory
 from .review_pipeline.landing_pages import page_url
 from .review_pipeline.limits import MAX_BATCH_ITEMS, MAX_BATCHES_PER_LOOKUP
 from .review_pipeline.models import (
@@ -4160,6 +4160,7 @@ workspaces.register(app)
 release_emails.register(app)
 partner_approvals.register(app)
 platform_monitoring.register(app)
+directory.register(app)
 from .review_pipeline import verification
 from . import activity, approval_settings
 activity.register(app)

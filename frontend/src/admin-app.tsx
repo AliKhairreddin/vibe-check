@@ -38,6 +38,7 @@ import {
   AlertCircle,
   BookOpen,
   BrainCircuit,
+  Building2,
   Activity,
   ArrowLeft,
   CalendarClock,
@@ -74,6 +75,7 @@ import {
 } from 'lucide-react';
 import { ShareButton, SharedLinksPanel } from '@/components/share-controls';
 import { shareableReviewIds } from '@/lib/review-sharing';
+import { OrganizationDirectory } from '@/components/organization-directory';
 import { PlatformDashboard } from '@/components/platform-dashboard';
 import { AdminPlansPanel } from '@/components/admin-plans';
 import { LandingPageEvidence } from '@/components/landing-page-evidence';
@@ -409,6 +411,7 @@ function AppSidebar({
             <SidebarGroupContent>
               <SidebarMenu>
                 {canManageSettings ? <ShellLink to="/" label="Platform overview" icon={<LayoutDashboard />} /> : null}
+                {canManageSettings && !isDemo() ? <ShellLink to="/organizations" label="Organizations" icon={<Building2 />} /> : null}
                 <ShellLink to={canManageSettings ? '/publisher' : '/'} label={isDemo() ? "Northstar Studio" : "Digital Nudge"} icon={<Users />} />
               </SidebarMenu>
             </SidebarGroupContent>
@@ -498,7 +501,7 @@ function ShellLink({
 }: {
   icon: React.ReactNode;
   label: string;
-  to: '/' | '/reviews/new' | '/history' | '/live-scans' | '/automations' | '/developers/api' | '/settings' | '/learning' | '/activity' | '/shares' | '/publisher';
+  to: '/' | '/reviews/new' | '/history' | '/live-scans' | '/automations' | '/developers/api' | '/settings' | '/learning' | '/activity' | '/shares' | '/publisher' | '/organizations';
 }) {
   const { setOpenMobile } = useSidebar();
 
@@ -4073,6 +4076,7 @@ const batchRoute = createRoute({
   validateSearch: validateReviewSearch,
   component: BatchPage,
 });
+const directoryRoute = createRoute({ getParentRoute: () => rootRoute, path: '/organizations', component: OrganizationDirectory });
 const activityRoute = createRoute({ getParentRoute: () => rootRoute, path: '/activity', component: ActivityLog });
 const learningRoute = createRoute({ getParentRoute: () => rootRoute, path: '/learning', component: LearningPage });
 
@@ -4137,6 +4141,7 @@ const router = createRouter({
     progressRoute,
     reportRoute,
     settingsRoute,
+    directoryRoute,
     activityRoute,
     learningRoute,
     publisherOperationsRoute,

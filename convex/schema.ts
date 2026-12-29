@@ -5,8 +5,12 @@ import { candidateValidator, feedbackFields, lessonValidator, learningMetricsVal
 import { emailFields } from './releaseEmailTypes.ts';
 import { deliveryFields, releaseSection } from './telegramMessageTypes.ts';
 import { statusSyncFields } from './lemonmaxxTypes.ts';
+import { directoryEntry } from '../shared/directory.ts';
 
 export default defineSchema({
+  directoryEntries: defineTable({
+    entry: directoryEntry, revision: v.number(), updatedAt: v.number(),
+  }).index('by_entry', ['entry.id']),
   activityEvents: defineTable(activity)
     .index('by_advertiser', ['advertiser']).index('by_publisher', ['publisher'])
     .index('by_advertiser_publisher', ['advertiser', 'publisher']),

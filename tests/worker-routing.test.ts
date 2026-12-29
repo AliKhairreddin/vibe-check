@@ -24,6 +24,11 @@ test('maps only declared production hostnames to privileged surfaces', () => {
 
 test('keeps the admin login on the admin surface while redirecting client dashboards', () => {
   assert.equal(isAdminPagePath('/login'), true);
+  assert.equal(isAdminPagePath('/organizations'), true);
+  assert.equal(apiRequestAllowed('admin', '/api/admin/directory'), true);
+  for (const host of ['api', 'client', 'public', 'workers', 'legacy'] as const) {
+    assert.equal(apiRequestAllowed(host, '/api/admin/directory'), false);
+  }
   assert.equal(shouldRedirectAdminPathToClient('/login'), false);
   assert.equal(shouldRedirectAdminPathToClient('/client'), true);
   assert.equal(shouldRedirectAdminPathToClient('/kissterra/reviews/job-1'), true);
