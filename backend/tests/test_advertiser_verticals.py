@@ -44,9 +44,9 @@ def test_selected_policy_excludes_other_verticals_and_shared_rules_unless_explic
     assert marker is None
     assert unchanged[0][0].model_dump() == verticals.OfferProfile.model_validate(state['base']).model_dump()
     state['policy']['enabled'] = False
-    with pytest.raises(HTTPException, match='not active'):
+    with pytest.raises(HTTPException, match='offer is paused'):
         verticals.review_snapshot(context, 'solar')
-    with pytest.raises(HTTPException, match='Choose the vertical'):
+    with pytest.raises(HTTPException, match='Choose the offer'):
         verticals.review_snapshot(context, '')
 
 

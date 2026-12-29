@@ -95,6 +95,8 @@ def directory_call(request: Request, response: Response, function: str, args: di
     except Exception as exc:
         errors = {
             'Directory record changed': (409, 'This record changed. Close the panel and reload the directory.'),
+            'Connected offer': (409, 'The advertiser and category are tied to a live workspace. Rename this offer without moving it.'),
+            'Duplicate offer name': (409, 'This advertiser already has an offer with that name. Choose a different name.'),
             'Invalid directory field': (422, 'Check the name and length of each field.'),
             'Unknown directory relationship': (422, 'Choose distinct organizations or offers from this directory.'),
             'Confirmed offers need an owner and vertical': (422, 'Select an owner and enter a vertical to confirm the offer.'),
@@ -114,6 +116,34 @@ def directory_call(request: Request, response: Response, function: str, args: di
 
 
 def register(app):
+    @app.get('/api/admin/review-destinations')
+    def destinations(request: Request, response: Response):
+        from .main import require_admin
+        require_admin(request)
+        response.headers['Cache-Control'] = 'private, no-store'
+        return migration_call('labels', {}) if storage.convex_enabled() else []
+
+    @app.get('/api/admin/directory/migration')
+    def overview(request: Request, response: Response):
+        from .main import require_settings_admin
+        require_settings_admin(request)
+        response.headers['Cache-Control'] = 'private, no-store'
+        return migration_call('overview', {})
+
+    @app.get('/api/admin/directory/migration/compare')
+    def check(request: Request, response: Response, id: str = Query(max_length=256), revision: int = Query(ge=1)):
+        return comparison(request, response, id, revision)
+
+    @app.post('/api/admin/directory/migration/publish')
+    def publish(request: Request, response: Response, payload: Publication):
+        result = comparison(request, response, payload.id, payload.revision)
+        if payload.stamp != result['summary']['stamp']:
+            raise HTTPException(409, 'The offer or its rules changed. Reload the comparison before publishing.')
+        if not result['comparison']['releaseConsistent'] or not result['comparison']['sameReportFields']:
+            raise HTTPException(409, 'Review and release checks disagree. Keep the current version and check the rules.')
+        return migration_call('release', {'item': {**payload.model_dump(), 'comparison': result['comparison']}})
+
+
     @app.get('/api/admin/directory')
     def read_directory(request: Request, response: Response):
         return directory_call(request, response, 'list', {})
@@ -125,3 +155,43 @@ def register(app):
     @app.put('/api/admin/directory')
     def save_directory(request: Request, response: Response, edit: Edit):
         return directory_call(request, response, 'save', edit.model_dump(exclude_none=True))
+
+
+class Publication(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    id: str = Field(min_length=1, max_length=256)
+    revision: int = Field(ge=1)
+    stamp: str = Field(min_length=1, max_length=200_000)
+
+
+def migration_call(function, args):
+    try:
+        result = storage._convex_call('mutation' if function == 'release' else 'query', 'migration:' + function, args)
+    except Exception as exc:
+        if str(exc) == 'Unknown review route':
+            raise HTTPException(404, 'This offer has no connected review workspace.') from None
+        if str(exc) in {'Comparison expired', 'Home needs independent guidelines'}:
+            raise HTTPException(409, 'Policy or access changed. Reload the comparison before publishing.') from None
+        result = None
+    if result is None:
+        raise HTTPException(503, 'Offer information is unavailable. Reload and try again.')
+    return result
+
+
+def comparison(request, response, id, revision):
+    from .main import require_settings_admin
+    from .review_pipeline.policy_comparison import compare, compose
+    require_settings_admin(request)
+    response.headers['Cache-Control'] = 'private, no-store'
+    data = migration_call('details', {'id': id, 'revision': revision})
+    inputs = data['inputs']
+    if not inputs:
+        raise HTTPException(409, ' '.join(data['summary']['reasons']) or 'Check the offer assignment before comparing.')
+    def content(profile):
+        return dict(text=profile.official_guidelines, rules=[r.model_dump() for r in profile.internal_overrides])
+    try:
+        return dict(summary=data['summary'], comparison=compare(inputs),
+                    current=content(compose(inputs['base'], inputs['current'])),
+                    proposed=content(compose(inputs['proposedBase'], inputs['proposed'])))
+    except ValueError:
+        raise HTTPException(409, 'Check the assigned rules and their size before comparing.') from None

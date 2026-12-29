@@ -18,7 +18,7 @@ import { requestJson } from '@/lib/api';
 import type { OfferOverride, OfferProfile } from '@/lib/api';
 
 function verticalProfile(vertical: WorkspaceVertical): OfferProfile {
-  return { offer_id: vertical.verticalId, display_name: vertical.name, official_guidelines: vertical.officialGuidelines,
+  return { offer_id: vertical.verticalId, display_name: vertical.offerName ?? vertical.name, official_guidelines: vertical.officialGuidelines,
     internal_overrides: vertical.internalOverrides.map(({ overrideId, ...rule }) => ({ ...rule, override_id: overrideId })),
     enabled: vertical.enabled, is_default: false, version: vertical.version, created_at: vertical.updatedAt, updated_at: vertical.updatedAt };
 }
@@ -66,7 +66,7 @@ function PolicyForm({ clientId, initial, vertical, onDirtyChange }: { clientId: 
   const save = useMutation({
     mutationFn: () => vertical ? saveWorkspaceVertical(clientId, vertical.verticalId, {
       name: vertical.name, include_default: includeDefault, official_guidelines: guidelines.trim(), internal_overrides: rules, enabled, expected_version: saved.version,
-    }).then(verticalProfile) : saveWorkspaceGuidelines(clientId, {
+    }).then(result => verticalProfile({...result,offerName:vertical.offerName})) : saveWorkspaceGuidelines(clientId, {
       official_guidelines: guidelines.trim(), internal_overrides: rules,
       enabled, expected_version: saved.version,
     }),
@@ -75,7 +75,7 @@ function PolicyForm({ clientId, initial, vertical, onDirtyChange }: { clientId: 
   const reload = useMutation({ mutationFn: async () => {
     if (!vertical) return getWorkspaceGuidelines(clientId);
     const latest = (await listWorkspaceVerticals(clientId)).find(row => row.verticalId === vertical.verticalId);
-    if (!latest) throw new Error('Save this new vertical before reloading it.');
+    if (!latest) throw new Error('Save this new offer before reloading it.');
     setIncludeDefault(latest.includeDefault); setSavedIncludeDefault(latest.includeDefault);
     return verticalProfile(latest);
   }, onSuccess: profile => { adopt(profile); save.reset(); setFileError(''); } });
@@ -135,7 +135,7 @@ function PolicyForm({ clientId, initial, vertical, onDirtyChange }: { clientId: 
   return <form onSubmit={submit} className="grid gap-6">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <p className="text-sm text-muted-foreground">Saved version {saved.version}</p>
-      <Badge variant={saved.enabled ? 'outline' : 'secondary'}>{saved.enabled ? 'Active for new reviews' : vertical ? 'Vertical inactive' : 'Default policy paused'}</Badge>
+      <Badge variant={saved.enabled ? 'outline' : 'secondary'}>{saved.enabled ? 'Active for new reviews' : vertical ? 'Offer inactive' : 'Default policy paused'}</Badge>
     </div>
     {!isDemo() && saved.version > 1 && <details className="rounded-lg border p-3 text-sm">
       <summary className="cursor-pointer font-medium">Version history</summary>
@@ -154,7 +154,12 @@ function PolicyForm({ clientId, initial, vertical, onDirtyChange }: { clientId: 
       </div>
     </details>}
     <fieldset disabled={busy} className="grid min-w-0 gap-6">
-      {vertical ? <div className="grid gap-2 rounded-lg border bg-muted/20 p-4"><label className="flex items-start gap-3 text-sm"><input type="checkbox" className="mt-1" checked={includeDefault} onChange={event => { changed(); setIncludeDefault(event.target.checked); }} /><span>Also include the advertiser’s default guidelines and internal rules</span></label><p className="text-xs leading-5 text-muted-foreground">Leave this off for a separate policy. Include the default only when its requirements apply to {vertical.name}. Guidelines from other verticals are never included.</p></div> : <p className="text-sm leading-6 text-muted-foreground">The default policy is used only by verticals that explicitly include it. Put universally applicable requirements here; keep product-specific requirements in their vertical.</p>}
+      {vertical ? clientId === 'acp' && vertical.verticalId === 'home-insurance'
+        ? <p className="text-sm text-muted-foreground">This offer uses its own guidelines. Auto Coverage Pro rules are excluded.</p>
+        : <div className="grid gap-2 rounded-lg border bg-muted/20 p-4"><label className="flex items-start gap-3 text-sm">
+          <input type="checkbox" className="mt-1" checked={includeDefault} onChange={event => { changed(); setIncludeDefault(event.target.checked); }} />
+          <span>Also apply the advertiser’s shared guidelines and internal rules</span></label></div>
+        : <p className="text-sm leading-6 text-muted-foreground">{clientId === 'acp' ? 'These guidelines apply to Auto Coverage Pro.' : 'These rules apply to offers that include shared guidelines.'}</p>}
       <div className="grid gap-3">
         <div className="grid gap-3 rounded-lg border border-dashed bg-muted/20 p-4" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (busy) return; if (event.dataTransfer.files.length !== 1) { setFileError('Import one file at a time. You can append more documents afterward.'); return; } void importFile(event.dataTransfer.files[0]); }}>
           <Label htmlFor="guidelines-file" className="flex cursor-pointer items-center gap-2 text-sm font-medium"><FileUp className="size-4" />Upload guidelines or drop a file here</Label>
@@ -179,7 +184,7 @@ function PolicyForm({ clientId, initial, vertical, onDirtyChange }: { clientId: 
         <div className="flex flex-wrap items-center justify-between gap-2"><Label htmlFor="workspace-guidelines">Official guidelines</Label>{guidelines.trim() && !imported ? <Button type="button" variant="ghost" size="sm" onClick={previewDraft}>Review &amp; organize text</Button> : null}</div>
         <Textarea id="workspace-guidelines" className="min-h-72" maxLength={maxLength} value={guidelines} onChange={event => updateGuidelines(event.target.value)} placeholder="Add your approved claims, required disclosures, prohibited content, and creative requirements." aria-describedby="guidelines-help" />
         <div className="flex flex-wrap justify-between gap-2 text-xs text-muted-foreground"><p id="guidelines-help">These guidelines apply to new reviews submitted by your publishers.</p><span>{guidelines.length.toLocaleString()} / {maxLength.toLocaleString()} characters</span></div>
-        <div className="flex items-center justify-between gap-4 rounded-lg border p-4"><div className="grid gap-1"><Label htmlFor="guidelines-enabled">{vertical ? 'Make this vertical available to publishers' : 'Enable the default policy'}</Label><p className="text-xs leading-5 text-muted-foreground">Disabling blocks new reviews using this policy. Existing reports keep the policy version used when they ran.</p></div><Switch id="guidelines-enabled" checked={enabled} disabled={!guidelines.trim() && !(vertical && includeDefault)} onCheckedChange={value => { changed(); setEnabled(value); }} /></div>
+        <div className="flex items-center justify-between gap-4 rounded-lg border p-4"><div className="grid gap-1"><Label htmlFor="guidelines-enabled">{vertical ? 'Make this offer available to publishers' : 'Enable the default policy'}</Label><p className="text-xs leading-5 text-muted-foreground">Disabling blocks new reviews using this policy. Existing reports keep the policy version used when they ran.</p></div><Switch id="guidelines-enabled" checked={enabled} disabled={!guidelines.trim() && !(vertical && includeDefault)} onCheckedChange={value => { changed(); setEnabled(value); }} /></div>
       </div>
       <section className="grid gap-4" aria-labelledby="internal-rules-heading">
         <div className="flex flex-wrap items-start justify-between gap-3"><div className="grid gap-1"><h2 id="internal-rules-heading" className="font-semibold">Internal rules &amp; exceptions</h2><p className="max-w-xl text-sm leading-6 text-muted-foreground">Optional clarifications or exceptions to your official guidelines.</p></div><Button type="button" variant="outline" disabled={rules.length >= maxRules} onClick={() => { changed(); setRules(current => [...current, { override_id: `rule-${crypto.randomUUID()}`, title: '', guidance: '', rationale: '', enabled: true }]); }}><Plus />Add rule</Button></div>
@@ -204,7 +209,7 @@ export function WorkspaceSetupPage() {
   const [selectedVertical, setSelectedVertical] = useState<WorkspaceVertical | null>(null);
   const [editingDirty, setEditingDirty] = useState(false);
   function chooseVertical(row: WorkspaceVertical | null) {
-    if (editingDirty && !window.confirm('Discard your unsaved policy draft and switch verticals?')) return;
+    if (editingDirty && !window.confirm('Discard your unsaved policy draft and switch offers?')) return;
     setEditingDirty(false); setSelectedVertical(row);
   }
   const [search, setSearch] = useState('');
@@ -212,17 +217,37 @@ export function WorkspaceSetupPage() {
   const [picked, setPicked] = useState('');
   const verticals = useQuery({ queryKey: ['workspace-verticals', clientId], queryFn: () => listWorkspaceVerticals(clientId), enabled: allowed });
   const query = useQuery({ queryKey: ['workspace-guidelines', clientId], queryFn: () => getWorkspaceGuidelines(clientId), enabled: allowed, staleTime: 30_000 });
+  const mapped = verticals.data?.some(row => row.offerName);
+  const offers = verticals.data?.filter(row => row.offerName || row.enabled) ?? [];
+  const baseName = clientId === 'acp' ? offers.find(row => row.verticalId === 'auto-insurance')?.offerName : undefined;
+  const selectedName = selectedVertical?.offerName ?? selectedVertical?.name ?? baseName ?? 'Shared guidelines';
   return <ClientPortalFrame workspaceName={portal?.display_name}><div className="mx-auto grid w-full max-w-3xl gap-6">
     <section className="grid gap-2"><p className="text-sm font-medium text-muted-foreground">{portal?.display_name}</p><h1 className="text-3xl font-semibold tracking-tight">Guidelines</h1><p className="max-w-2xl text-sm leading-6 text-muted-foreground">Set the policy your publishers’ creatives are reviewed against. Only your advertiser workspace can manage these guidelines.</p></section>
     {!allowed ? <p>Only advertisers can manage review guidelines.</p> : query.error ? <div role="alert" className="grid justify-items-start gap-3"><p>{query.error.message}</p><Button variant="outline" onClick={() => void query.refetch()}>Retry</Button></div> : !query.data ? <p role="status">Loading your guidelines…</p> : <>
-      <Card><CardHeader><CardTitle>Publisher verticals</CardTitle><CardDescription>Activate the categories your publishers can submit. Each upload must specify one active vertical.</CardDescription></CardHeader><CardContent className="grid gap-4">
+      {mapped ? <Card>
+        <CardHeader><CardTitle>Offer guidelines</CardTitle><CardDescription>Select the offer you want to edit. Publishers receive the saved rules automatically.</CardDescription></CardHeader>
+        <CardContent className="flex flex-wrap gap-2">
+          {!baseName && <Button variant={!selectedVertical ? 'selected' : 'outline'} onClick={() => chooseVertical(null)}>Shared guidelines</Button>}
+          {offers.map(row => {
+            const base = baseName && row.verticalId === 'auto-insurance';
+            const current = base ? !selectedVertical : selectedVertical?.verticalId === row.verticalId;
+            return <Button key={row.verticalId} className="h-auto min-h-10 max-w-full whitespace-normal wrap-anywhere"
+              variant={current ? 'selected' : 'outline'} aria-pressed={current} onClick={() => chooseVertical(base ? null : row)}>
+              {row.offerName ?? row.name}{(!row.enabled || (base && !query.data.enabled)) && <Badge variant="outline">Paused</Badge>}</Button>;
+          })}
+        </CardContent>
+      </Card> : (<Card><CardHeader><CardTitle>Publisher verticals</CardTitle><CardDescription>Activate the categories your publishers can submit. Each upload must specify one active vertical.</CardDescription></CardHeader><CardContent className="grid gap-4">
         {verticals.error ? <p role="alert" className="text-sm text-destructive">{verticals.error.message}</p> : !verticals.data ? <p>Loading verticals…</p> : <>
           <div className="flex flex-wrap gap-2">{verticals.data.filter(row => row.enabled).map(row => <Button key={row.verticalId} type="button" variant="outline" size="sm" onClick={() => chooseVertical(row)}>{row.name}<Badge variant="secondary">Active</Badge></Button>)}{!verticals.data.some(row => row.enabled) ? <p className="text-sm text-muted-foreground">No active verticals yet. Configure one below before publishers upload.</p> : null}</div>
           <div className="grid gap-2"><Label htmlFor="vertical-search">Find a vertical</Label><Input id="vertical-search" value={search} onChange={event => { setSearch(event.target.value); setPicked(''); }} placeholder="Search insurance, solar, finance…" /><Select aria-label="Available verticals" value={picked} onValueChange={setPicked} options={[{ value: '', label: 'Choose a vertical to configure' }, ...verticals.data.filter(row => `${row.name} ${row.group}`.toLowerCase().includes(search.toLowerCase())).map(row => ({ value: row.verticalId, label: `${row.group} · ${row.name}${row.enabled ? ' · Active' : ''}` }))]} /><Button className="w-fit" type="button" variant="outline" disabled={!picked} onClick={() => chooseVertical(verticals.data.find(row => row.verticalId === picked) ?? null)}>Configure vertical</Button></div>
           <div className="grid gap-2 border-t pt-4"><Label htmlFor="custom-vertical">Missing a vertical? Add your own</Label><div className="flex flex-wrap gap-2"><Input id="custom-vertical" className="min-w-0 flex-1" value={customName} maxLength={100} onChange={event => setCustomName(event.target.value)} placeholder="Vertical name" /><Button type="button" variant="outline" disabled={customName.trim().length < 2} onClick={() => { const name = customName.trim(); chooseVertical({ verticalId: `custom-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'vertical'}-${crypto.randomUUID().slice(0, 8)}`, name, enabled: false, includeDefault: false, officialGuidelines: '', internalOverrides: [], version: 0, updatedAt: 0, group: 'Custom' }); setCustomName(''); }}>Add custom vertical</Button></div></div>
         </>}
-      </CardContent></Card>
-      <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle className="flex items-center gap-2"><ShieldCheck className="size-5" />{selectedVertical ? selectedVertical.name : 'Default guidelines'}</CardTitle>{selectedVertical ? <Button variant="ghost" onClick={() => chooseVertical(null)}>Edit default policy</Button> : null}</div><CardDescription>{selectedVertical ? `Only ${selectedVertical.name} submissions use this vertical’s guidelines.` : `Existing guidelines for ${portal?.display_name}. Changes apply to new reviews and automatic checks at release.`}</CardDescription></CardHeader><CardContent><PolicyForm key={`${clientId}:${selectedVertical?.verticalId ?? 'default'}`} clientId={clientId} initial={selectedVertical ? verticalProfile(selectedVertical) : query.data} vertical={selectedVertical ?? undefined} onDirtyChange={setEditingDirty} /></CardContent></Card>
+      </CardContent></Card>)}
+      <Card><CardHeader><CardTitle className="flex items-center gap-2 wrap-anywhere"><ShieldCheck className="size-5" />{selectedName}</CardTitle>
+        <CardDescription>Changes apply to new reviews and automatic checks at release.</CardDescription></CardHeader>
+        <CardContent><PolicyForm key={clientId + ':' + (selectedVertical?.verticalId ?? 'default')}
+          clientId={clientId} initial={selectedVertical ? verticalProfile(selectedVertical) : query.data}
+          vertical={selectedVertical ?? undefined} onDirtyChange={setEditingDirty} /></CardContent></Card>
       <div className="flex flex-wrap gap-3"><Link to="/client/publishers" className={buttonVariants({ variant: 'outline' })}>Manage publishers</Link>{portal?.billing_required ? <Link to="/client/plan" className={buttonVariants({ variant: 'ghost' })}>Plan &amp; usage</Link> : null}</div>
     </>}
   </div></ClientPortalFrame>;

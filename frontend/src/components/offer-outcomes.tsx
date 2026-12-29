@@ -490,18 +490,18 @@ export function OfferEligibilityGrid({
   selectedOfferIds,
   onToggle,
 }: {
-  offers: OfferCatalogItem[];
+  offers: (OfferCatalogItem & {company?:string})[];
   selectedOfferIds: Set<string>;
   onToggle: (offerId: string) => void;
 }) {
-  const columns = getOfferColumns(offers);
+  const columns = offers.map(o => ({offer_id:o.offer_id, offer_name:o.display_name}));
   return (
     <div className="grid gap-2 sm:grid-cols-2">
       {columns.map((column) => {
         const offer = offers.find((candidate) => candidate.offer_id === column.offer_id);
         const eligible = Boolean(offer?.enabled && offer.configured);
         const selected = eligible && selectedOfferIds.has(column.offer_id);
-        const message = eligibilityMessage(offer);
+        const message = eligible && offer?.company ? offer.company : eligibilityMessage(offer);
         return (
           <button
             key={column.offer_id}
@@ -525,7 +525,7 @@ export function OfferEligibilityGrid({
                 {selected ? <Check className="size-3.5" /> : null}
               </span>
               <span className="min-w-0">
-              <span className="block truncate text-sm font-medium">{column.offer_name}</span>
+              <span className="block wrap-anywhere text-sm font-medium">{column.offer_name}</span>
               <span className="block text-xs leading-5 text-muted-foreground">{message}</span>
               </span>
             </span>

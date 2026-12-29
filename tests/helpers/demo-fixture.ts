@@ -8,7 +8,11 @@ export function demoFixture() {
     query(table: string) {
       let predicates: ((row: any) => boolean)[] = [];
       const index = { eq(field: string, value: unknown) { predicates.push(r => r[field] === value); return index; }, lte(field: string, value: number) { predicates.push(r => r[field] <= value); return index; } };
-      const result = { withIndex(_name: string, fn: (q: typeof index) => unknown) { fn(index); return result; }, async unique() { return rows(table).find(r => predicates.every(p => p(r))) ?? null; }, async take(n: number) { return rows(table).filter(r => predicates.every(p => p(r))).slice(0, n); } };
+      let desc = false;
+      const result = {
+        order(direction: 'asc' | 'desc') { desc = direction === 'desc'; return result; },
+        async first() { return (await result.take(1))[0] ?? null; },
+        withIndex(_name: string, fn: (q: typeof index) => unknown) { fn(index); return result; }, async unique() { return rows(table).find(r => predicates.every(p => p(r))) ?? null; }, async take(n: number) { const matching = rows(table).filter(r => predicates.every(p => p(r))); return (desc ? matching.reverse() : matching).slice(0, n); } };
       return result;
     },
     async insert(table: string, value: any) { const _id = `${table}:${++serial}`; rows(table).push({ ...structuredClone(value), _id }); return _id; },

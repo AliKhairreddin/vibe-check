@@ -64,6 +64,7 @@ class AppliedPolicyOverride(BaseModel):
     rationale: str = ''
 
 class OfferVerticalPolicy(BaseModel):
+    offer_name: str | None = None
     vertical_id: str
     name: str
     enabled: bool

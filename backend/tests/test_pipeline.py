@@ -3347,7 +3347,7 @@ async def test_kissterra_client_portal_is_password_protected_and_offer_scoped(tm
     ]
     assert [portal['display_name'] for portal in admin_session.json()['portals']] == [
         'Kissterra',
-        'Auto Coverage Pro',
+        'Digital Nudge',
         'Lead Economy',
         'Smart Financial',
     ]

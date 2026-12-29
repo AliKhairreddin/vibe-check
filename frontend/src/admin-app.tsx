@@ -1,3 +1,4 @@
+import { useReviewDestinations } from '@/lib/offer-destinations';
 import { ReviewRecommendations } from '@/components/review-recommendations';
 import { MAX_BATCH_ITEMS } from '../../shared/reviewLimits';
 import { verticalLabel } from '../../convex/verticalCatalog';
@@ -42,7 +43,6 @@ import {
   Activity,
   ArrowLeft,
   CalendarClock,
-  CarFront,
   ChevronDown,
   Check,
   CheckCircle2,
@@ -53,7 +53,6 @@ import {
   FileJson,
   HardDrive,
   History,
-  House,
   Laptop,
   LayoutDashboard,
   Layers3,
@@ -547,7 +546,6 @@ function ReviewWorkspace() {
   const [selectedDriveFolders, setSelectedDriveFolders] = useState<Map<string, string>>(new Map());
   const [selectedDriveFileIds, setSelectedDriveFileIds] = useState<Set<string>>(new Set());
   const [selectedOfferIds, setSelectedOfferIds] = useState<Set<string> | null>(null);
-  const [selectedVertical, setSelectedVertical] = useState<ReviewVertical>('auto-insurance');
   const [adCopyText, setAdCopyText] = useState('');
   const [batchItems, setBatchItems] = useState<BatchItem[]>(loadActiveBatch);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -578,20 +576,23 @@ function ReviewWorkspace() {
     queryFn: listOfferCatalog,
     staleTime: 60_000,
   });
-  const eligibleOffers = useMemo(
-    () => (offersQuery.data ?? []).filter((offer) => offer.enabled && offer.configured),
-    [offersQuery.data]
-  );
-  const selectedOffers = useMemo(
-    () => eligibleOffers.filter(
-      (offer) => selectedOfferIds === null || selectedOfferIds.has(offer.offer_id)
-    ),
-    [eligibleOffers, selectedOfferIds]
-  );
-  const effectiveSelectedOfferIds = useMemo(
-    () => new Set(selectedOffers.map((offer) => offer.offer_id)),
-    [selectedOffers]
-  );
+  const labels = useReviewDestinations();
+  // One submission has one compatibility category. The clicked offer determines
+  // it. Only the original workspace IDs are sent to existing batch endpoints.
+  const choices = (offersQuery.data ?? []).flatMap(offer => {
+    const routes = labels.data?.filter(r => r.clientId === offer.offer_id) ?? [];
+    if (!routes.length) return offer.enabled && offer.configured ? [{...offer, id: offer.offer_id,
+      verticalId: 'auto-insurance' as ReviewVertical, company: ''}] : [];
+    return routes.map(r => ({...offer, id:r.id, verticalId:r.verticalId, display_name:r.name,
+      company:r.company, enabled:offer.enabled && r.enabled}));
+  });
+  const eligibleOffers = choices.filter(o => o.enabled && o.configured);
+  const selectedOffers = eligibleOffers.filter(o => selectedOfferIds === null
+    ? o.verticalId === 'auto-insurance' : selectedOfferIds.has(o.id));
+  const selectedVertical = selectedOffers[0]?.verticalId ?? 'auto-insurance';
+  const effectiveSelectedOfferIds = new Set(selectedOffers.map(o => o.id));
+  const loadingOffers = offersQuery.isLoading || labels.isLoading;
+  const offerError = offersQuery.error ?? labels.error;
 
   const selectedDriveFiles = driveSelectionQuery.data?.files ?? [];
   const creativeCount = creativeSource === 'drive' ? selectedDriveFiles.length : selectedFiles.length;
@@ -674,15 +675,14 @@ function ReviewWorkspace() {
     );
   }
 
-  function toggleOffer(offerId: string) {
-    setSelectedOfferIds((current) => {
-      const next = new Set(
-        current ?? eligibleOffers.map((offer) => offer.offer_id)
-      );
-      if (next.has(offerId)) next.delete(offerId);
-      else next.add(offerId);
-      return next;
-    });
+  function toggleOffer(id: string) {
+    const choice = eligibleOffers.find(o => o.id === id);
+    if (!choice) return;
+    const next = new Set(selectedOffers.filter(o => o.verticalId === choice.verticalId).map(o => o.id));
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelectedOfferIds(next);
+    setSubmitError('');
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -708,12 +708,12 @@ function ReviewWorkspace() {
       setSubmitError(errorMessage(driveSelectionQuery.error));
       return;
     }
-    if (offersQuery.isLoading) {
+    if (loadingOffers) {
       setSubmitError('Offer eligibility is still loading. Try again in a moment.');
       return;
     }
-    if (offersQuery.error) {
-      setSubmitError(`Offer eligibility could not be loaded. ${errorMessage(offersQuery.error)}`);
+    if (offerError) {
+      setSubmitError(`Offer eligibility could not be loaded. ${errorMessage(offerError)}`);
       return;
     }
     if (!eligibleOffers.length) {
@@ -901,53 +901,26 @@ function ReviewWorkspace() {
               <div className="flex items-center justify-between gap-3">
                 <Label>Offers to review</Label>
                 <Badge variant="outline">
-                  {selectedOffers.length} selected
+                  {selectedOffers.length} {selectedOffers.length === 1 ? 'offer' : 'offers'}
                 </Badge>
               </div>
-              {offersQuery.isLoading ? (
+              {loadingOffers ? (
                 <Skeleton className="h-28" />
-              ) : offersQuery.error ? (
+              ) : offerError ? (
                 <Alert variant="destructive">
                   <AlertCircle />
                   <AlertTitle>Offers unavailable</AlertTitle>
-                  <AlertDescription>{errorMessage(offersQuery.error)}</AlertDescription>
+                  <AlertDescription>{errorMessage(offerError)}</AlertDescription>
                 </Alert>
               ) : (
                 <OfferEligibilityGrid
-                  offers={offersQuery.data ?? []}
+                  offers={choices.map(o => ({...o, offer_id:o.id}))}
                   selectedOfferIds={effectiveSelectedOfferIds}
                   onToggle={toggleOffer}
                 />
               )}
               <p className="text-xs leading-5 text-muted-foreground">
-                Check the offers to include. Evidence is extracted once and evaluated against only the selected saved guidelines.
-              </p>
-            </div>
-
-            <div className="grid gap-3">
-              <Label>Creative vertical</Label>
-              <div className="grid grid-cols-2 gap-1 rounded-lg border bg-muted/40 p-1" role="group" aria-label="Creative vertical">
-                <Button
-                  type="button"
-                  variant={selectedVertical === 'auto-insurance' ? 'selected' : 'ghost'}
-                  aria-pressed={selectedVertical === 'auto-insurance'}
-                  onClick={() => setSelectedVertical('auto-insurance')}
-                >
-                  <CarFront />
-                  Auto Insurance
-                </Button>
-                <Button
-                  type="button"
-                  variant={selectedVertical === 'home-insurance' ? 'selected' : 'ghost'}
-                  aria-pressed={selectedVertical === 'home-insurance'}
-                  onClick={() => setSelectedVertical('home-insurance')}
-                >
-                  <House />
-                  Home Insurance
-                </Button>
-              </div>
-              <p className="text-xs leading-5 text-muted-foreground">
-                Applies to every creative in this selected folder or group and controls where it appears in client and admin views.
+                Each offer uses its own guidelines. Choose multiple offers for the same product. Choosing a different product replaces the selection.
               </p>
             </div>
 
@@ -1003,8 +976,10 @@ function ReviewWorkspace() {
                     selectedFileIds={selectedDriveFileIds}
                     onDriveChange={(driveId) => {
                       setSelectedDriveId(driveId);
-                      if (driveId === 'kissterra-home') setSelectedVertical('home-insurance');
-                      else if (driveId === 'kissterra') setSelectedVertical('auto-insurance');
+                      if (driveId === 'kissterra-home' || driveId === 'kissterra') {
+                        const id = driveId === 'kissterra-home' ? 'home:kissterra' : 'offer:kissterra';
+                        if (labels.data?.length) setSelectedOfferIds(new Set([id]));
+                      }
                       setSelectedDriveFolders(new Map());
                       setSelectedDriveFileIds(new Set());
                     }}
@@ -1141,10 +1116,10 @@ function ReviewWorkspace() {
                 disabled={
                   isSubmitting
                   || isResolvingDriveSelection
-                  || offersQuery.isLoading
-                  || Boolean(offersQuery.error)
+                  || loadingOffers
+                  || Boolean(offerError)
                   || !eligibleOffers.length
-                  || eligibleOffers.length > MAX_OFFERS_PER_REVIEW
+                  || selectedOffers.length > MAX_OFFERS_PER_REVIEW
                 }
               >
                 {isResolvingDriveSelection ? (
@@ -3893,7 +3868,7 @@ function adCopyItemName(copy: string, index: number, headline = false) {
 function selectionBadgeLabel(creativeCount: number, copyLineCount: number) {
   if (creativeCount) return `${creativeCount} creative${creativeCount === 1 ? '' : 's'}`;
   if (copyLineCount) return `${copyLineCount} copy line${copyLineCount === 1 ? '' : 's'}`;
-  return '0 selected';
+  return '0 creatives';
 }
 
 function createButtonLabel(jobCount: number) {

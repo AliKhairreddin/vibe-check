@@ -282,8 +282,8 @@ test('publisher submits headline and URL lists independently and retries only re
   });
   await page.getByRole('button', { name: 'Uploads & progress' }).click();
   await page.getByRole('button', { name: 'Headlines', exact: true }).click();
-  await page.getByLabel('Creative vertical').click();
-  await page.getByRole('option', { name: 'Active vertical', exact: true }).click();
+  await expect(page.getByLabel('Creative vertical')).toHaveCount(0);
+  await expect(page.getByText('Offer ·', {exact:false}).filter({hasText:'Active vertical'})).toBeVisible();
   const headlines = ['Compare {State} rates', 'Second headline', 'Compare ${City:CapitalizationType}$ quotes'];
   await page.getByLabel('Ad headlines').fill(headlines.join('\n\n'));
   for (const width of [1920, 390]) {
@@ -365,3 +365,67 @@ test('publisher can select a group, inspect saved page evidence and read a long 
     await fits();
   }
 });
+
+for (const role of ['client','publisher']) {
+  test(role + ' sees offers and the assigned policy without a category picker',async ({page})=>{
+    const publisher = role === 'publisher';
+    const options = [{client_id:'acp',display_name:'Digital Nudge'},{client_id:'kissterra',display_name:'Kissterra'}];
+    await page.route('**/api/client/session', r=>r.fulfill({json:{role,username:'fixture',publisher_name:'Fixture Media',
+      portals:publisher?options:options.slice(0,1)}}));
+    await page.route('**/api/client/*/verticals', r=>{
+      const names = r.request().url().includes('kissterra') ? ['QuoteScan','Kissterra Home'] : ['Auto Coverage Pro','Home Coverage Pro'];
+      return r.fulfill({json:names.map((name,i)=>({verticalId:i?'home-insurance':'auto-insurance',
+        name:publisher?name:(i?'Home Insurance':'Auto Insurance'),...(!publisher?{offerName:name,enabled:true,version:i,
+          includeDefault:!i,internalOverrides:[],officialGuidelines:'Only for '+name}: {})}))});
+    });
+    await page.route('**/api/client/acp/guidelines',r=>r.fulfill({json:{display_name:'ACP',offer_id:'acp',version:6,
+      enabled:true,internal_overrides:[],official_guidelines:'Only for Auto Coverage Pro'}}));
+    await page.route('**/api/client/*/submissions',r=>r.fulfill({json:[]}));
+    await page.route('**/api/client/*/activity',r=>r.fulfill({json:{}}));
+    await page.setViewportSize({width:1920,height:1000});
+    await page.goto('/client/'+(publisher?'uploads':'guidelines')+'?surface=client');
+    await expect(page.getByLabel('Creative vertical')).toHaveCount(0);
+    if (publisher) {
+      const select=page.getByLabel('Offer',{exact:true});
+      await expect(page.getByLabel('Advertiser',{exact:true})).toHaveText('Digital Nudge');
+      await select.click();
+      await page.getByRole('option',{name:'Home Coverage Pro'}).click();
+      await expect(select).toContainText('Home Coverage Pro');
+      await page.getByLabel('Advertiser',{exact:true}).click();
+      await page.getByRole('option',{name:'Kissterra'}).click();
+      await expect(select).toContainText('Choose an offer');
+      await select.click();
+      await page.getByRole('option',{name:'Kissterra Home'}).click();
+      await page.getByRole('button',{name:'Ad copy',exact:true}).click();
+      await page.getByLabel('Ad copy',{exact:true}).fill('Example');
+    } else {
+      await expect(page.getByLabel('Official guidelines')).toHaveValue('Only for Auto Coverage Pro');
+      await page.getByRole('button',{name:'Home Coverage Pro',exact:true}).last().click();
+      await expect(page.getByLabel('Official guidelines')).toHaveValue('Only for Home Coverage Pro');
+      await expect(page.getByText('Publisher verticals')).toHaveCount(0);
+    }
+    const capture = async (suffix:string) => {
+      await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+      if (process.env.DIRECTORY_PREVIEW) await page.screenshot({animations:'disabled',path:'output/playwright/directory-'+role+'-'+suffix+'.png'});
+    };
+    await capture('wide');
+    await page.getByRole('button',{name:'Collapse navigation'}).click();
+    await capture('collapsed');
+    await page.setViewportSize({width:390,height:844});
+    await capture('mobile');
+    await page.getByRole('button',{name:'Open navigation'}).click();
+    await expect(page.getByRole('button',{name:'Close navigation'}).first()).toBeVisible();
+    await capture('nav');
+    if (publisher) {
+      await page.keyboard.press('Escape');
+      let form:FormData|undefined;
+      await page.route('**/api/client/kissterra/reviews', async r=>{
+        const request=r.request();
+        form=await new Response(request.postDataBuffer(),{headers:{'content-type':request.headers()['content-type']}}).formData();
+        await r.fulfill({json:{job_id:'1',status:'queued'}});
+      });
+      await page.getByRole('button',{name:'Submit for review',exact:true}).click();
+      await expect.poll(()=>form?.get('vertical')).toBe('home-insurance');
+    }
+  });
+}

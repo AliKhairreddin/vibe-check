@@ -19,7 +19,7 @@ type Platform = {
   backend: { status: string; instance_id: string; queue: { active: number; pending: number; workers: number } };
   overview: null | { observedAt: number; sampleLimit: number; sampledOfferResults: number; publishers: number; instances: Instance[]; traffic: { hour: number; requests: number; errors: number }[]; reviews: { sampled: number; complete: number; failed: number; pending: number }; processing: { sampleSize: number; medianMs: number | null; p95Ms: number | null; p95QueueWaitMs: number | null; failed: number }; advertisers: (Stats & { clientId: string; publishers: (Stats & { publisherId: string; name: string; status: string })[] })[] };
 };
-const names: Record<string, string> = { kissterra: 'Kissterra', 'smart-financial': 'Smart Financial', 'lead-economy': 'Lead Economy', acp: 'Auto Coverage Pro' };
+const names: Record<string, string> = { kissterra: 'Kissterra', 'smart-financial': 'Smart Financial', 'lead-economy': 'Lead Economy', acp: 'Digital Nudge' };
 const seconds = (value: number | null | undefined) => value == null ? 'No samples' : `${(value / 1000).toFixed(1)}s`;
 export function PlatformDashboard() {
   const query = useQuery({ queryKey: ['platform'], queryFn: () => requestJson<Platform>('/api/admin/platform'), refetchInterval: 30_000, retry: 1 });

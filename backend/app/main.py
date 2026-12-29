@@ -845,7 +845,7 @@ def public_client_portal(client_id:str, config:dict[str, str])->dict[str, str]:
     return {
         'category':config['category'],
         'client_id':client_id,
-        'display_name':config['display_name'],
+        'display_name':'Digital Nudge' if client_id == 'acp' else config['display_name'],
         **({'billing_required':True} if client_id not in CLIENT_PORTALS else {}),
         **({'self_serve':True} if config.get('self_serve') else {}),
     }

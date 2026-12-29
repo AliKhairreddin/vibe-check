@@ -68,15 +68,17 @@ export function PublisherUploadsPage() {
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const [vertical, setVertical] = useState('');
+  const [selection, setSelection] = useState({clientId, id: ''});
   const verticals = useQuery({ queryKey: ['publisher-verticals', clientId], queryFn: () => listPublisherVerticals(clientId), enabled: session.role === 'publisher', refetchInterval: 30_000 });
+  const offers = verticals.data?.filter(row => row.enabled !== false);
+  const vertical = offers?.length === 1 ? offers[0].verticalId : selection.clientId === clientId ? selection.id : '';
   const [error, setError] = useState('');
   const query = useQuery({ queryKey: ['submissions', clientId], queryFn: () => listSubmissions(clientId), enabled: session.role === 'publisher', refetchInterval: 5000 });
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formElement = event.currentTarget;
     const shared = new FormData(formElement);
-    if (!verticals.data?.some(row => row.verticalId === vertical)) { setError('Choose an active vertical for these items.'); return; }
+    if (!offers?.some(row => row.verticalId === vertical)) { setError('Choose an available offer for these items.'); return; }
     shared.set('vertical', vertical);
     const values = lines ? splitReviewLines(drafts[mode]) : [drafts[mode].trim()];
     if (mode === 'creative' && !files.length) { setError('Choose a file, or select Headlines or Ad copy to submit text alone.'); return; }
@@ -150,7 +152,7 @@ export function PublisherUploadsPage() {
     <Card className="min-w-0">
       <CardHeader>
         <CardTitle>New review</CardTitle>
-        <CardDescription>{advertiser}’s guidelines for your selected vertical apply to every item.</CardDescription>
+        <CardDescription>Each item will be checked against the selected offer’s guidelines.</CardDescription>
       </CardHeader>
       <CardContent>
         <form className="grid min-w-0 gap-5" onSubmit={event => void submit(event)}>
@@ -164,13 +166,15 @@ export function PublisherUploadsPage() {
               ))}
             </div>
             <div className="grid min-w-0 gap-2">
-              <Label htmlFor="publisher-vertical">Creative vertical</Label>
-              <Select id="publisher-vertical" name="vertical" className="h-10" value={vertical}
-                onValueChange={setVertical} required disabled={busy || !verticals.data?.length}
-                options={[{ value: '', label: 'Choose a vertical' }, ...(verticals.data ?? []).map(row => ({ value: row.verticalId, label: row.name }))]} />
-              {verticals.error ? <p role="alert" className="text-sm text-destructive">{verticals.error.message}</p>
-                : !verticals.data ? <p className="text-sm">Loading active verticals…</p>
-                : !verticals.data.length ? <p className="text-sm text-muted-foreground">Your advertiser has not activated a vertical yet. Ask them to configure Guidelines before uploading.</p> : null}
+              {offers?.length === 1 ? <p className="text-sm">Offer · <strong>{offers[0].name}</strong></p> : <>
+                <Label htmlFor="publisher-offer">Offer</Label>
+                <Select id="publisher-offer" className="h-10" value={vertical}
+                  onValueChange={id => setSelection({clientId,id})} required disabled={busy || !offers?.length}
+                  options={[{ value: '', label: 'Choose an offer' }, ...(offers ?? []).map(row => ({ value: row.verticalId, label: row.name }))]} />
+              </>}
+              {verticals.error ? <p role="alert" className="text-sm text-destructive">Offers unavailable. {verticals.error.message}</p>
+                : !offers ? <p className="text-sm">Loading offers…</p>
+                : !offers.length ? <p className="text-sm text-muted-foreground">No active offers. Ask your advertiser to enable an offer before uploading.</p> : null}
             </div>
             <div hidden={mode !== 'creative'} className="min-w-0 rounded-xl border border-dashed bg-muted/20 p-4 sm:p-6">
               <Label htmlFor="publisher-files" className="mb-3 flex items-center gap-2"><Upload className="size-4" />Creative files</Label>
@@ -198,7 +202,7 @@ export function PublisherUploadsPage() {
                 </> : null}
               </div>
             </details>
-            <Button className="h-10 w-full sm:w-fit" type="submit" disabled={busy || !verticals.data?.some(row => row.verticalId === vertical)}>
+            <Button className="h-10 w-full sm:w-fit" type="submit" disabled={busy || !offers?.some(row => row.verticalId === vertical)}>
               {busy ? <LoaderCircle className="animate-spin" /> : <Upload />}{busy ? 'Submitting…' : count > 1 ? `Submit ${count} for review` : 'Submit for review'}
             </Button>
           </fieldset>

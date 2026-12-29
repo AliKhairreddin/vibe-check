@@ -53,11 +53,18 @@ def review_criteria(offer_id: str | None, vertical: str | None, rules: list[dict
         criteria['red_categories'] = ['government_angle', 'public_figure', 'profanity']
     if guidelines.startswith('# Official Guidelines — '):
         guidelines = guidelines.partition('\n\n')[2]
-    if offer_id == 'acp' and guidelines.strip() == load_default_guidelines():
+    # Retain the reviewed Auto interpretations only for the exact split revision.
+    auto_only = (offer_id == 'acp' and product == 'auto' and
+                 guidelines.strip() == load_default_guidelines().partition('\n### Home/Renters')[0].rstrip())
+    if offer_id == 'acp' and (auto_only or guidelines.strip() == load_default_guidelines()):
         # These interpretations are specific to the exact saved ACP rules.
         # A supplemental policy or changed override must be evaluated on its own terms.
         active = {r['override_id']: r['guidance'] for r in rules if r.get('enabled', True) and r.get('override_id')}
-        if active == {r['override_id']: r['guidance'] for r in OFFER_POLICY_SEEDS['acp']['overrides']}:
+        expected = {r['override_id']: r['guidance'] for r in OFFER_POLICY_SEEDS['acp']['overrides']}
+        if auto_only:
+            key = 'audience-and-fear-imagery'
+            expected[key] = expected[key].replace('car-crash and house-fire imagery', 'car-crash imagery')
+        if active == expected:
             criteria['acp_copy'] = {
                 'disclosure': 'Require average expenditure for an actual quoted premium only. No price is quoted by a generic rates or discounts CTA.',
                 'headline': 'Rule 22 requires a savings source in the completed ad. For a standalone headline give an advisory reminder to verify it there. No inline citation required.',

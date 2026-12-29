@@ -1120,7 +1120,7 @@ export function ClientPortalFrame({ children, workspaceName }: {
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                   {(availableVerticals.data ?? []).filter(row => row.enabled !== false).map(row => <SidebarMenuItem key={row.verticalId}>
-                    <SidebarMenuButton aria-current={pathname === `/client/verticals/${row.verticalId}` ? 'page' : undefined} isActive={pathname === `/client/verticals/${row.verticalId}`} tooltip={`${row.name} performance`} onClick={() => void navigate({ to: '/client/verticals/$verticalId', params: { verticalId: row.verticalId } })}>{row.verticalId === 'auto-insurance' ? <CarFront /> : row.verticalId === 'home-insurance' ? <Home /> : <Layers3 />}<span>{row.name}</span></SidebarMenuButton>
+                    <SidebarMenuButton aria-current={pathname === `/client/verticals/${row.verticalId}` ? 'page' : undefined} isActive={pathname === `/client/verticals/${row.verticalId}`} tooltip={`${row.offerName ?? row.name} performance`} onClick={() => void navigate({ to: '/client/verticals/$verticalId', params: { verticalId: row.verticalId } })}>{row.verticalId === 'auto-insurance' ? <CarFront /> : row.verticalId === 'home-insurance' ? <Home /> : <Layers3 />}<span>{row.offerName ?? row.name}</span></SidebarMenuButton>
                   </SidebarMenuItem>)}
                 </SidebarMenu>
               </SidebarGroupContent>

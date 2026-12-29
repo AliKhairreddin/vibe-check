@@ -36,6 +36,8 @@ import type * as learningTypes from "../learningTypes.js";
 import type * as lemonmaxx from "../lemonmaxx.js";
 import type * as lemonmaxxTypes from "../lemonmaxxTypes.js";
 import type * as liveScans from "../liveScans.js";
+import type * as migration from "../migration.js";
+import type * as offerRoutes from "../offerRoutes.js";
 import type * as offers from "../offers.js";
 import type * as platform from "../platform.js";
 import type * as platformTraffic from "../platformTraffic.js";
@@ -98,6 +100,8 @@ declare const fullApi: ApiFromModules<{
   lemonmaxx: typeof lemonmaxx;
   lemonmaxxTypes: typeof lemonmaxxTypes;
   liveScans: typeof liveScans;
+  migration: typeof migration;
+  offerRoutes: typeof offerRoutes;
   offers: typeof offers;
   platform: typeof platform;
   platformTraffic: typeof platformTraffic;

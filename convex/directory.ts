@@ -1,3 +1,4 @@
+import { destinations, latest, routes } from './offerRoutes.ts';
 import { ConvexError, getConvexSize, v } from 'convex/values';
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server.js';
 import { directoryEntry, directoryPolicy, type Directory, type DirectoryPolicy, type Entry, type Guideline } from '../shared/directory.ts';
@@ -21,7 +22,7 @@ function accountStatus(row: { status: string; inviteExpiresAt?: number }) {
 
 // Build a safe projection for the owner. Never write to the operational tables,
 // or infer a shared identity from an account's display name.
-async function snapshot(ctx: QueryCtx): Promise<Directory> {
+export async function snapshot(ctx: QueryCtx): Promise<Directory> {
   const limit = 2000;
   const [saved, profiles, advertisers, publishers, partners, keys, billing] = await Promise.all([
     ctx.db.query('directoryEntries').take(limit + 1),
@@ -120,7 +121,7 @@ export const list = query({
   args: {secret: v.string()},
   handler: async (ctx, {secret}) => {
     authorize(secret);
-    return snapshot(ctx);
+    return {...await snapshot(ctx), published:await destinations(ctx)};
   },
 });
 
@@ -263,6 +264,14 @@ export const save = mutation({
     if (input.kind === 'organization' && current?.entry.kind === 'organization' && input.generalGuidelineId === undefined &&
         current.entry.generalGuidelineId) throw new ConvexError('Directory record changed');
     const entry = validate(input, data.entries);
+    if (entry.kind === 'offer' && await latest(ctx,entry.id)) {
+      const route = routes.find(r => r.id === entry.id);
+      if (entry.vertical !== route?.vertical || entry.organizationId !== route.organizationId)
+        throw new ConvexError('Connected offer');
+      if (data.entries.some(r => r.entry.kind === 'offer' && r.entry.id !== entry.id &&
+          r.entry.organizationId === entry.organizationId && r.entry.name.toLowerCase() === entry.name.toLowerCase()))
+        throw new ConvexError('Duplicate offer name');
+    }
     if (entry.kind === 'guideline') {
       if (!args.policy) throw new ConvexError('Invalid guideline content');
       const linked = data.entries.filter(r => r.entry.kind === 'offer' && r.entry.guidelineId === entry.id).map(r => r.entry.id);

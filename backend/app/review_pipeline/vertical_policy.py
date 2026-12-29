@@ -9,7 +9,7 @@ from .verticals import classify_review_vertical
 
 def compose_policy(base: OfferProfile, selected: OfferVerticalPolicy) -> OfferProfile:
     if not selected.enabled:
-        raise HTTPException(409, 'This vertical is not active. Choose an active vertical or contact your advertiser.')
+        raise HTTPException(409, 'This offer is not active. Choose another offer or contact your advertiser.')
     if selected.include_default and (not base.enabled or not base.official_guidelines.strip()):
         raise HTTPException(409, 'The default policy is paused or empty. Contact your advertiser.')
     specific = selected.official_guidelines.strip()
@@ -47,11 +47,22 @@ def select_review_policies(meta: ReviewRequestMeta, file_name: str) -> ReviewReq
             profiles.append(profile)
             continue
         selected = next((p for p in profile.vertical_policies if p.vertical_id == vertical), None)
-        if selected is None or not selected.enabled:
-            outcomes[profile.offer_id] = OfferOutcome(offer_id=profile.offer_id, offer_name=profile.display_name,
-                evaluation_state='disabled', message=f'No active guidelines for {vertical}.')
+        if selected is None and profile.offer_id == 'acp' and vertical not in ('auto-insurance', 'home-insurance'):
+            profiles.append(profile.model_copy(update={'vertical_policies': None}))
             continue
-        profiles.append(compose_policy(profile, selected))
+        if selected is None or not selected.enabled:
+            name = (selected and selected.offer_name) or profile.display_name
+            if selected and selected.offer_name and len(meta.offer_profiles) == 1:
+                raise HTTPException(409, f'{name} is paused. Choose an active offer or ask the advertiser to enable its guidelines.')
+            outcomes[profile.offer_id] = OfferOutcome(offer_id=profile.offer_id, offer_name=profile.display_name,
+                evaluation_state='disabled', message=f'No active guidelines for {name} ({vertical}).')
+            continue
+        resolved = compose_policy(profile, selected)
+        if selected.offer_name and not meta.api_partner_id:
+            resolved.display_name = selected.offer_name
+            if profile.offer_id in outcomes:
+                outcomes[profile.offer_id].offer_name = selected.offer_name
+        profiles.append(resolved)
     if not profiles:
         raise HTTPException(409, f'No active advertiser guidelines for {vertical}.')
     return meta.model_copy(update={'vertical': vertical, 'offer_profiles': profiles, 'offer_outcomes': list(outcomes.values())}, deep=True)

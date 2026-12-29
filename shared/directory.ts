@@ -39,6 +39,7 @@ export type Account = Extract<Entry, {kind: 'account'}>;
 export type Integration = Extract<Entry, {kind: 'integration'}>;
 
 export type Directory = {
+  published?: Array<{id: string; clientId: string; verticalId: string; name: string}>;
   entries: Array<{entry: Entry; revision: number}>;
   liveOffers: Array<{id: string; name: string; enabled: boolean; code: string}>;
   accounts: Array<{

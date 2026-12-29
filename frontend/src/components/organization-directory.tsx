@@ -1,3 +1,5 @@
+import { DirectoryMigration } from './directory-migration';
+import { GitCompareArrows } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, BookOpen, Building2, Check, ChevronRight, Copy, Eye, Info, Layers3, Plus, RefreshCw, Search, Users, Webhook } from 'lucide-react';
@@ -89,7 +91,7 @@ function directoryModel(data: Directory) {
       }
       case 'offer': {
         const source = live.get(id);
-        return {note: source ? 'Live · ' + source.name + (source.enabled ? '' : ' (disabled)') : id === 'directory:hcp' ? 'HCP · Directory only' : 'Directory only', fields: {
+        return {note: data.published?.some(r => r.id === id) ? 'Live offer' : source ? 'Live · ' + source.name + (source.enabled ? '' : ' (disabled)') : id === 'directory:hcp' ? 'HCP · Directory only' : 'Directory only', fields: {
           'Owner': name(entry.organizationId), 'Vertical': entry.vertical, 'Publishers': names(entry.publisherIds),
           'Guidelines': name(entry.guidelineId ?? ''),
           'Details': entry.confirmed ? 'Confirmed' : 'To verify',
@@ -130,7 +132,7 @@ export function OrganizationDirectory() {
 }
 
 function DirectoryPage() {
-  const preview = useRouterState({select: state => state.location.search.preview === 'portals'});
+  const preview = useRouterState({select: state => String(state.location.search.preview ?? '')});
   const [kind, setKind] = useState<Kind>('organization');
   const [search, setSearch] = useState('');
   const [stack, setStack] = useState<Row[]>([]);
@@ -140,7 +142,8 @@ function DirectoryPage() {
   if (!data) return <div role="status" className="flex items-center gap-3 text-sm">
     {query.error ? <>{query.error.message}<Button variant="outline" onClick={() => void query.refetch()}>Retry</Button></> : 'Loading directory…'}
   </div>;
-  if (preview) return <PortalPreview data={data} stale={!!query.error} />;
+  if (preview === 'migration') return <DirectoryMigration data={data} />;
+  if (preview === 'portals') return <PortalPreview data={data} stale={!!query.error} />;
   const model = directoryModel(data);
   const options = kinds.map(value => ({value, label: tabs[value].title + ' (' + model.entries.filter(e => e.kind === value).length + ')'}));
   const rows = model.entries.filter(e => e.kind === kind).map(entry => ({entry, ...model.summary(entry)}))
@@ -171,7 +174,9 @@ function DirectoryPage() {
         <Input type="search" className="h-10 pl-9" placeholder={'Search ' + tabs[kind].title.toLowerCase()} aria-label="Search directory"
           value={search} onChange={e => setSearch(e.target.value)} />
       </div>
-      <a href="/organizations?preview=portals" className={buttonVariants({variant:'outline', className:'h-10 max-lg:size-10'})}
+      <a href="/organizations?preview=migration" className={buttonVariants({variant:'outline',className:'h-10 max-xl:size-10'})}
+        aria-label="Review policies" title="Review policies"><GitCompareArrows /><span className="hidden xl:inline">Review policies</span></a>
+      <a href="/organizations?preview=portals"  className={buttonVariants({variant:'outline', className:'h-10 max-lg:size-10'})}
         aria-label="Preview portals" title="Preview portals"><Eye /><span className="hidden lg:inline">Preview portals</span></a>
       <Button variant="outline" size="icon" className="size-10" aria-label="Reload directory" disabled={query.isFetching}
         onClick={() => void query.refetch()}><RefreshCw className={query.isFetching ? 'animate-spin' : ''} /></Button>
@@ -189,8 +194,8 @@ function DirectoryPage() {
       </div>
       <div className="mb-4 flex items-start gap-2 text-sm text-muted-foreground">
         <Info className="mt-0.5 size-4 shrink-0" />
-        <p>{kind === 'guideline' ? 'Private to the platform owner. Saved sets can be reused across offers within one organization. Live reviews still use their existing rules.' :
-          'Owner only. Directory edits leave live names, access, guidelines and integrations unchanged.'}</p>
+        <p>{kind === 'guideline' ? 'Save a draft here. Compare and publish each offer’s guidelines in Review policies.' :
+          'Renaming a live offer updates its label in the portals. Directory changes leave account access and API permissions unchanged.'}</p>
       </div>
       {query.error && <p role="alert" className="mb-3 text-sm text-destructive">Showing the last loaded directory. {query.error.message}</p>}
       {notice && <p role="status" className="mb-3 flex items-center gap-2 text-sm"><Check className="size-4" />{notice}</p>}
@@ -281,6 +286,7 @@ function DirectoryEditor({model: latest, row, onOpen, onClose, onBack, onSaved}:
         ...current, entries: [...current.entries.filter(item => item.entry.id !== saved.entry.id), saved],
       }));
       await cache.invalidateQueries({queryKey});
+      void cache.invalidateQueries({queryKey:['review-destinations']});
       onSaved('name' in saved.entry ? saved.entry.name : model.name(saved.entry.id));
     },
   });
@@ -290,6 +296,7 @@ function DirectoryEditor({model: latest, row, onOpen, onClose, onBack, onSaved}:
   const source = entry.kind === 'guideline' ? entry.source : undefined;
   const selectedSet = entry.kind === 'offer' && entry.guidelineId ? model.byId.get(entry.guidelineId)?.entry : undefined;
   const live = model.live.get(id);
+  const connected = model.data.published?.find(o => o.id === id);
   const account = model.accounts.get(id);
   const partner = model.partners.get(id);
   const liveMembers = model.data.accounts.filter(a => a.offerId === id && a.role === 'Publisher');
@@ -390,7 +397,7 @@ function DirectoryEditor({model: latest, row, onOpen, onClose, onBack, onSaved}:
               </>}
             </> : <Field label="Organization">
               <Select id="directory-Organization" aria-label="Organization" className="h-10 w-full" value={entry.organizationId}
-                disabled={entry.kind === 'guideline' && Boolean(id || row.copy)}
+                disabled={!!connected || entry.kind === 'guideline' && Boolean(id || row.copy)}
                 options={[{value: '', label: 'Unassigned'}, ...model.organizations.map(org => ({value: org.id, label: org.name}))]}
                 onValueChange={organizationId => {
                   if (organizationId === entry.organizationId) return;
@@ -415,14 +422,15 @@ function DirectoryEditor({model: latest, row, onOpen, onClose, onBack, onSaved}:
                 : <Choices title="Assign to offers" value={assigned} onChange={setAssigned} options={model.owned(entry.organizationId).map(o => ({
                   id: o.id, label: o.name, hint: [o.vertical, o.guidelineId && o.guidelineId !== id ? 'Current set · ' + model.name(o.guidelineId) : ''].filter(Boolean).join(' · '),
                 }))} />}
-              {assigned.length > 1 && <p className="text-sm text-muted-foreground">These offers share one set. Future directory edits will apply to all of them.</p>}
+              {assigned.length > 1 && <p className="text-sm text-muted-foreground">These offers share one draft. Publish each offer separately in Review policies.</p>}
               {version.error ? <p role="alert" className="text-sm text-destructive">{version.error.message}</p>
                 : !policy ? <p role="status">Loading guidelines…</p> : <DirectoryRules policy={policy} onChange={setPolicy} />}
               <GuidelineHistory id={id} revision={row.revision} />
             </>}
             {entry.kind === 'offer' && <>
-              {id === 'directory:hcp' && <p className="rounded-lg bg-muted/50 p-3 text-sm">HCP is a separate Home offer. Earlier Home reviews remain under ACP. No publisher access was inherited. {entry.guidelineId === HCP_SET && HOME_NOTE}</p>}
-              <Field label="Vertical"><Input id="directory-Vertical" className="h-10" list="directory-verticals" maxLength={100}
+              {connected && <p className="rounded-lg bg-muted/50 p-3 text-sm">Saving a new name updates portal labels. Existing reports and API identifiers stay the same. Publish guideline changes in Review policies.</p>}
+              {id === 'directory:hcp' && <p className="rounded-lg bg-muted/50 p-3 text-sm">HCP is a separate Home offer. Earlier Home reviews remain under ACP. {entry.guidelineId === HCP_SET && HOME_NOTE}</p>}
+              <Field label="Vertical"><Input id="directory-Vertical" disabled={!!connected} className="h-10" list="directory-verticals" maxLength={100}
                 placeholder="Choose or enter a category" value={entry.vertical} onChange={e => set({...entry, vertical: e.target.value})} />
                 <datalist id="directory-verticals">{VERTICAL_CATALOG.map(([code,name]) => <option value={name} key={code} />)}</datalist>
               </Field>

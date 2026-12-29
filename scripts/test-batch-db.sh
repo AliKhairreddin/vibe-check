@@ -13,7 +13,7 @@ fi
 # Publisher fixtures occupy real plan slots. Exercise Live Scan in a separate
 # anonymous database so it cannot alter the directory or approval fixtures.
 suites=(e2e)
-if [[ $# -eq 0 ]]; then suites+=(acp_db); fi
+if [[ $# -eq 0 ]]; then suites+=(acp_db migration_db); fi
 for suite in "${suites[@]}"; do
   "$root/scripts/with-local-convex.sh" "$@" -- bash -ec '
   export PYTHONPATH="$PWD/backend" JOB_DATA_DIR="$PWD/jobs" CONVEX_HTTP_SECRET=batch-completion-test

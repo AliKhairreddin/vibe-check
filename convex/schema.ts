@@ -11,6 +11,10 @@ import { liveTables } from './acpLiveTypes.ts';
 
 export default defineSchema({
   ...liveTables,
+  directoryReleases: defineTable({
+    offerId: v.string(), sequence: v.number(), name: v.string(), guidelineId: v.string(), revision: v.number(),
+    baseVersion: v.number(), verticalVersion: v.number(), publishedAt: v.number(), comparison: v.any(),
+  }).index('by_offer_sequence', ['offerId', 'sequence']),
   directoryEntries: defineTable({
     entry: directoryEntry, revision: v.number(), updatedAt: v.number(),
   }).index('by_entry', ['entry.id']),

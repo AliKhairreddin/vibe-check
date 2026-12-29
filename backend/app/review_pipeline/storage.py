@@ -1599,7 +1599,10 @@ def resolve_review_offer_snapshot()->tuple[list[OfferProfile], list[OfferOutcome
         profile.model_copy(deep=True)
         for profile in list_offer_profiles(include_disabled=True)
     ]
-    audited_ids = [p.offer_id for p in catalog if p.configured and p.offer_id in {'lead-economy', 'kissterra', 'smart-financial'}]
+    # The bundled fallback on an empty deployment has no durable policy row.
+    audited_ids = [p.offer_id for p in catalog if p.configured and (
+        p.offer_id in {'lead-economy', 'kissterra', 'smart-financial'} or
+        (p.offer_id == 'acp' and p.created_at is not None))]
     if audited_ids and convex_enabled():
         remote = _convex_call('query', 'verticals:reviewCatalog', {'offerIds': audited_ids})
         scoped = {row['offer_id']: OfferProfile.model_validate(row) for row in remote}

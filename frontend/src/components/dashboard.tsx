@@ -1,8 +1,7 @@
 import { ReviewMetric } from './review-metrics';
-import { VERTICAL_CATALOG, verticalLabel as catalogVerticalLabel } from '../../../convex/verticalCatalog';
+import { useReviewDestinations } from '@/lib/offer-destinations';
 import { ReleaseButton } from '@/components/release-controls';
 import { hasReviewReleases } from '@/lib/review-releases';
-import { Select } from '@/components/ui/select';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -95,7 +94,7 @@ const RESULT_META: Record<OverallStatus, {
 export function DashboardPage() {
   const { canManageSettings } = useAdminAccess();
   const [selectedOfferIds, setSelectedOfferIds] = useState<string[]>([]);
-  const [selectedVertical, setSelectedVertical] = useState<ReviewVertical | 'all'>('all');
+  const labels = useReviewDestinations();
   const offersQuery = useQuery({
     queryKey: ['offers'],
     queryFn: listOfferCatalog,
@@ -105,7 +104,11 @@ export function DashboardPage() {
     () => (offersQuery.data ?? []).filter((offer) => offer.enabled && offer.configured),
     [offersQuery.data]
   );
-  const offerCatalog = useMemo(() => offersQuery.data ?? [], [offersQuery.data]);
+  const offerCatalog = useMemo(() => (offersQuery.data ?? []).flatMap(offer => {
+    const mapped = labels.data?.filter(r => r.clientId === offer.offer_id) ?? [];
+    if (!mapped.length) return offer.offer_id === 'rezono' && !offer.configured ? [] : [offer];
+    return mapped.map(r => ({...offer,offer_id:r.id,display_name:r.name,enabled:r.enabled && offer.enabled}));
+  }), [offersQuery.data,labels.data]);
   const catalogOfferIds = useMemo(
     () => offerCatalog.map((offer) => offer.offer_id),
     [offerCatalog]
@@ -119,18 +122,29 @@ export function DashboardPage() {
     });
   }, [catalogOfferIds]);
 
-  const effectiveOfferIds = selectedOfferIds.length ? selectedOfferIds : catalogOfferIds;
-  const statsOfferKey = `${effectiveOfferIds.join(',')}:${selectedVertical}`;
-  const statsOfferLabel = offerFilterLabel(offerCatalog, selectedOfferIds);
-  const statsContextLabel = `${statsOfferLabel} · ${verticalLabel(selectedVertical)}`;
-
+  const statsContextLabel = offerFilterLabel(offerCatalog, selectedOfferIds);
+  const groups = new Map<ReviewVertical | undefined,string[]>();
+  for (const id of selectedOfferIds) {
+    const mapping = labels.data?.find(r => r.id === id);
+    const key = mapping?.verticalId;
+    groups.set(key,[...groups.get(key) ?? [], mapping?.clientId ?? id]);
+  }
+  if (!selectedOfferIds.length) groups.set(undefined,(offersQuery.data ?? []).map(o => o.offer_id));
   const statsQuery = useQuery({
-    queryKey: ['reviews', 'stats', statsOfferKey],
-    queryFn: () => getReviewStats(
-      effectiveOfferIds,
-      selectedVertical === 'all' ? undefined : selectedVertical
-    ),
-    enabled: Boolean(effectiveOfferIds.length),
+    queryKey: ['reviews', 'stats', [...groups]],
+    queryFn: async () => {
+      // Every job belongs to one category. Query each group once so a job
+      // evaluated for several offers is still counted just once.
+      const parts = await Promise.all([...groups].map(([vertical,ids]) => getReviewStats(ids,vertical)));
+      return parts.reduce((a,b) => {
+        const sum = {...a, outcomes:{...a.outcomes}};
+        for (const key of ['total_reviews','completed_reviews','creative_reviews','copy_only_reviews','in_progress_reviews',
+          'failed_reviews','accepted_overrides','client_overrides'] as const) sum[key] += b[key];
+        for (const color of RESULT_ORDER) sum.outcomes[color] += b.outcomes[color];
+        return sum;
+      });
+    },
+    enabled: Boolean(offerCatalog.length),
     staleTime: 15_000,
     refetchInterval: 30_000,
   });
@@ -141,34 +155,19 @@ export function DashboardPage() {
       (review) => !review.report_ready && review.status !== 'failed'
     ) ? 3_000 : 30_000,
   });
-  const recentReviews = (recentQuery.data ?? []).filter((review) =>
-    selectedVertical === 'all' || review.vertical === selectedVertical
-  );
+  const recentReviews = recentQuery.data ?? [];
 
   return (
     <div className="grid gap-4">
       <section className="flex flex-wrap items-end justify-between gap-4">
         <div className="grid gap-1">
-          <p className="text-sm font-medium text-muted-foreground">Overview</p>
+          <p className="text-sm font-medium text-muted-foreground">{canManageSettings ? "Digital Nudge" : "Overview"}</p>
           <h1 className="font-heading text-2xl font-semibold tracking-tight">Dashboard</h1>
           <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
             Monitor review volume, outcomes, and the latest creative checks.
           </p>
         </div>
         <div className="flex max-w-full flex-wrap items-end gap-2 max-sm:w-full max-sm:[&>label]:min-w-0 max-sm:[&>label]:flex-1">
-          <label className="grid gap-1 text-xs font-medium text-muted-foreground">
-            Vertical
-            <Select
-              value={selectedVertical}
-              active={selectedVertical !== 'all'}
-              onValueChange={(value) => setSelectedVertical(value as ReviewVertical | 'all')}
-              className="h-10 font-medium sm:w-44"
-              options={[
-                { value: 'all', label: 'All verticals' },
-                ...VERTICAL_CATALOG.map(([value, label]) => ({ value, label })),
-              ]}
-            />
-          </label>
           <OfferFilter
             offers={offerCatalog}
             selectedOfferIds={selectedOfferIds}
@@ -182,6 +181,7 @@ export function DashboardPage() {
         </div>
       </section>
 
+      {labels.error ? <p role="alert">Offer labels unavailable. Showing existing workspace names.</p> : null}
       {offersQuery.error ? (
         <Alert variant="destructive">
           <AlertCircle />
@@ -317,7 +317,7 @@ function OfferFilter({
           <div className="grid gap-1 border-b p-3">
             <p className="text-sm font-semibold">Filter dashboard results</p>
             <p className="text-xs leading-5 text-muted-foreground">
-              Reviews still run against every active offer. This only changes the totals shown here.
+              Choose which offers to include in the totals. Review settings stay unchanged.
             </p>
           </div>
           <div className="grid gap-1 p-2">
@@ -511,6 +511,7 @@ function RecentReviewsCard({
   reviews: ReviewHistoryItem[];
   offers: OfferCatalogItem[];
 }) {
+  const labels = useReviewDestinations();
   const offerColumns = useMemo(
     () => getOfferColumns(offers, reviews.map((review) => review.offer_outcomes)),
     [offers, reviews]
@@ -551,7 +552,10 @@ function RecentReviewsCard({
         ) : reviews.length ? (
           <div className="divide-y rounded-lg border">
             {reviews.map((review) => (
-              <RecentReviewRow key={review.job_id} review={review} offerColumns={offerColumns} />
+              <RecentReviewRow key={review.job_id} review={review} offerColumns={offerColumns.map(o => {
+                const label = labels.data?.find(d => d.clientId === o.offer_id && d.verticalId === review.vertical);
+                return label ? {...o,offer_name:label.name} : o;
+              })} />
             ))}
           </div>
         ) : (
@@ -657,11 +661,6 @@ function offerFilterLabel(offers: OfferCatalogItem[], selectedOfferIds: string[]
     return offers.find((offer) => offer.offer_id === selectedOfferIds[0])?.display_name ?? '1 offer';
   }
   return `${selectedOfferIds.length} offers`;
-}
-
-function verticalLabel(vertical: ReviewVertical | 'all') {
-  if (vertical !== 'all') return catalogVerticalLabel(vertical);
-  return 'All verticals';
 }
 
 function distributionLabel(stats: ReviewStats, total: number) {

@@ -371,3 +371,44 @@ test('company-only preview preserves offer assignments, while approval stays gen
   await expect(page.getByRole('heading',{name:'Portal preview'})).toBeVisible();
   expect(requests.every(r => r === 'GET')).toBe(true);
 });
+
+test('review policies compares the exact version before publishing from the owner dashboard', async ({page}) => {
+  await page.setViewportSize({width:1920,height:1000});
+  const result = {status:'green',severity:[],advice:0};
+  const comparison = {cases:[{name:'Disclosure',same:true,current:result,proposed:result}],changedRules:[],changedCriteria:[],
+    rulesChanged:false,textChanged:true,releaseConsistent:true,sameReportFields:true,scopedBefore:true,scopedAfter:true};
+  const names = ['Auto Coverage Pro','Home Coverage Pro','QuoteScan','Kissterra Home','Coverage Professor','Lead Economy Home','SmartFinancial','Smart Financial Home'];
+  const rows = names.map((name,i) => ({name,company:['Digital Nudge','Kissterra','Lead Economy','Smart Financial'][Math.floor(i/2)],id:'offer-'+i,approval:i===2?'automatic':'manual',
+    revision:2,latest:2,stamp:'marker',reasons:[],guideline:name+' guidelines',guidelineId:'set'+i,learning:{count:0},publishers:[],partners:[],
+    history:[{sequence:1,revision:i===3?1:2,guidelineId:'set'+i,name,publishedAt:1,comparison}]}));
+  await openDirectory(page);
+  await page.route('**/api/admin/directory/migration',r=>r.fulfill({json:rows}));
+  await page.route('**/api/admin/directory/migration/compare?*',r=>r.fulfill({json:{summary:rows[3],comparison,
+    current:{text:'old rule',rules:[]},proposed:{text:'new rule',rules:[]}}}));
+  let body;
+  await page.route('**/api/admin/directory/migration/publish',r=>{
+    body=r.request().postDataJSON();
+    return r.fulfill({json:{published:1}});
+  });
+  await page.getByRole('link',{name:'Review policies'}).click();
+  await expect(page.getByText('Draft ready')).toBeVisible();
+  await capture(page,'policies');
+  await page.getByRole('button',{name:'Collapse navigation'}).click();
+  await capture(page,'policies-collapsed');
+  await page.getByRole('button',{name:'Review Kissterra Home'}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByText('Read both policies').click();
+  await expect(dialog).toContainText('new rule');
+  await capture(page,'policies-compare');
+  await page.setViewportSize({width:390,height:844});
+  await capture(page,'policies-compare-mobile');
+  await dialog.getByRole('button',{name:'Publish v2'}).click();
+  expect(body).toBeUndefined();
+  await dialog.getByRole('button',{name:'Confirm publication'}).click();
+  await expect(page.getByText(/Published guidelines for/)).toBeVisible();
+  expect(body).toEqual({id:'offer-3',revision:2,stamp:'marker'});
+  await capture(page,'policies-mobile');
+  await page.getByRole('button',{name:'Open navigation'}).click();
+  await expect(page.getByRole('link',{name:'Organizations'})).toBeVisible();
+  await capture(page,'policies-nav');
+});

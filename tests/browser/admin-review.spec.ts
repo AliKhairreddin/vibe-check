@@ -9,6 +9,10 @@ const review = {
 
 async function openAdmin(page: Page, path: string, role: 'owner' | 'employee' = 'owner') {
   await page.route('**/api/admin/session', route => route.fulfill({ json: { authorized: true, role, username: 'fixture', can_manage_settings: role === 'owner' } }));
+  await page.route('**/api/admin/review-destinations', route => route.fulfill({ json: path !== '/reviews/new' ? [] : [
+    {id:'offer:acp', name:'Auto Coverage Pro', company:'Digital Nudge', clientId:'acp', verticalId:'auto-insurance', enabled:true},
+    {id:'directory:hcp', name:'Home Coverage Pro', company:'Digital Nudge', clientId:'acp', verticalId:'home-insurance', enabled:true},
+  ] }));
   await page.route('**/api/offers/catalog', route => route.fulfill({ json: { offers: [offer] } }));
   await page.route('**/api/drive/options', route => route.fulfill({ json: { default_drive_id: 'default', options: [] } }));
   await page.route('**/api/drive/browse?*', route => route.fulfill({ json: { current_folder: { folder_id: 'root', name: 'Fixture' }, items: [], max_selection: 300 } }));
@@ -18,7 +22,7 @@ async function openAdmin(page: Page, path: string, role: 'owner' | 'employee' = 
 }
 
 for (const source of ['ad copy', 'uploaded files']) {
-  test(`the selected vertical reaches every batch item and review request for ${source}`, async ({ page }) => {
+  test(`the offer determines the policy for every batch item and review request for ${source}`, async ({ page }) => {
     const items = source === 'ad copy'
       ? ['First spring campaign', 'Second spring campaign'] : ['first.png', 'second.png'];
     let batchItems: Array<{ vertical: string }> = [];
@@ -42,10 +46,13 @@ for (const source of ['ad copy', 'uploaded files']) {
       await route.fulfill({ json: { ...review, job_id: `job-${items.indexOf(item)}`, status: 'queued', progress: 0, report_ready: false } });
     });
     await openAdmin(page, '/reviews/new');
-    const vertical = page.getByRole('group', { name: 'Creative vertical' });
-    await expect(vertical.getByRole('button', { name: 'Auto Insurance' })).toHaveAttribute('aria-pressed', 'true');
-    await vertical.getByRole('button', { name: 'Home Insurance' }).click();
-    await expect(vertical.getByRole('button', { name: 'Home Insurance' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('group', {name:'Creative vertical'})).toHaveCount(0);
+    const auto = page.getByRole('button',{name:/Auto Coverage Pro/});
+    const home = page.getByRole('button',{name:/Home Coverage Pro/});
+    await expect(auto).toHaveAttribute('aria-pressed','true');
+    await home.click();
+    await expect(home).toHaveAttribute('aria-pressed','true');
+    await expect(auto).toHaveAttribute('aria-pressed','false');
     if (source === 'ad copy') {
       await page.getByLabel('Ad copy / platform captions').fill(items.join('\n'));
     } else {

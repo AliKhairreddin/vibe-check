@@ -1,5 +1,6 @@
+import { destinations, workspaces } from './offerRoutes.ts';
 import { log } from './activity.ts';
-import { v, getConvexSize } from 'convex/values';
+import { v, getConvexSize, ConvexError } from 'convex/values';
 import { query, mutation, internalMutation, type QueryCtx, type MutationCtx } from './_generated/server.js';
 import { ensureRevision, normalizeOverrides, publicProfile } from './offers.ts';
 import { LEGACY_VERTICALS, VERTICAL_CATALOG, validVerticalId } from './verticalCatalog.ts';
@@ -23,16 +24,24 @@ export async function selectedVertical(ctx: QueryCtx | MutationCtx, clientId: st
     ?? defaultVertical(clientId, verticalId);
 }
 export const list = query({
-  args: { ...secret, clientId: v.string(), publisher: v.optional(v.boolean()) }, returns: v.any(),
+  args: { ...secret, clientId: v.string(), publisher: v.optional(v.boolean()), portal: v.optional(v.boolean()) }, returns: v.any(),
   handler: async (ctx, args) => {
     authorize(args.secret);
     const rows = await ctx.db.query('advertiserVerticals').withIndex('by_client_id', q => q.eq('clientId', args.clientId)).take(150);
     const saved = new Map(rows.map(row => [row.verticalId, row]));
     const all = VERTICAL_CATALOG.map(([id, , group]) => ({ ...(saved.get(id) ?? defaultVertical(args.clientId, id)!), group }));
     const custom = rows.filter(row => !VERTICAL_CATALOG.some(item => item[0] === row.verticalId)).map(row => ({ ...row, group: 'Custom' }));
-    return [...all, ...custom].filter(row => !args.publisher || row.enabled).map(row => args.publisher
-      ? { verticalId: row.verticalId, name: row.name }
-      : { verticalId: row.verticalId, name: row.name, enabled: row.enabled, includeDefault: row.includeDefault,
+    const offers = args.portal ? await destinations(ctx, args.clientId) : [];
+    const base = args.publisher && offers.length ? await ctx.db.query('offerProfiles')
+      .withIndex('by_offer_id', q => q.eq('offerId',args.clientId)).unique() : null;
+    return [...all, ...custom].map(row => {
+      const offer = offers.find(o => o.verticalId === row.verticalId);
+      return {...row,
+        ...(args.portal && offer ? {offerName:offer.name} : {})};
+    }).filter(row => !args.publisher || (row.enabled && (!row.includeDefault || !offers.length ||
+      !!(base?.enabled && base.officialGuidelines.trim())))).map(row => args.publisher
+      ? { verticalId: row.verticalId, name: row.offerName ?? row.name }
+      : { verticalId: row.verticalId, name: row.name, ...(row.offerName ? {offerName:row.offerName} : {}), enabled: row.enabled, includeDefault: row.includeDefault,
         officialGuidelines: row.officialGuidelines, internalOverrides: row.internalOverrides, version: row.version, updatedAt: row.updatedAt, group: row.group });
   },
 });
@@ -42,7 +51,9 @@ export const reviewPolicy = query({
     authorize(args.secret);
     const policy = await selectedVertical(ctx, args.clientId, args.verticalId);
     const base = await ctx.db.query('offerProfiles').withIndex('by_offer_id', q => q.eq('offerId', args.offerId)).unique();
-    return { policy, base: base ? publicProfile(base) : null };
+    const offers = await destinations(ctx, args.clientId);
+    const offer = offers.find(o => o.verticalId === args.verticalId);
+    return { policy, base: base ? publicProfile(base) : null, ...(offer ? {offerName:offer.name} : {}) };
   },
 });
 
@@ -53,15 +64,18 @@ export const reviewCatalog = query({
   args: { ...secret, offerIds: v.array(v.string()) }, returns: v.any(),
   handler: async (ctx, args) => {
     authorize(args.secret);
-    if (args.offerIds.length > 3 || args.offerIds.some(id => !auditedClients.includes(id))) throw new Error('Invalid audited offer selection.');
+    if (args.offerIds.length > 4 || args.offerIds.some(id => !workspaces.includes(id))) throw new Error('Invalid audited offer selection.');
     return Promise.all([...new Set(args.offerIds)].map(async offerId => {
       const base = await ctx.db.query('offerProfiles').withIndex('by_offer_id', q => q.eq('offerId', offerId)).unique();
       if (!base) throw new Error('Offer profile not found.');
+      const offers = await destinations(ctx, offerId);
+      if (offerId === 'acp' && !offers.length) return publicProfile(base);
       const rows = await ctx.db.query('advertiserVerticals').withIndex('by_client_id', q => q.eq('clientId', offerId)).take(121);
       if (rows.length > 120) throw new Error('Too many vertical policies.');
       const saved = new Map(rows.map(row => [row.verticalId, row]));
       const policies = [...rows, ...LEGACY_VERTICALS.filter(id => !saved.has(id)).map(id => defaultVertical(offerId, id)!)];
       return { ...publicProfile(base), vertical_policies: policies.map(row => ({
+        offer_name: offers.find(o => o.verticalId === row.verticalId)?.name,
         vertical_id: row.verticalId, name: row.name, enabled: row.enabled, include_default: row.includeDefault,
         official_guidelines: row.officialGuidelines, version: row.version,
         internal_overrides: row.internalOverrides.map(({ overrideId, ...rule }) => ({ ...rule, override_id: overrideId })),
@@ -124,6 +138,10 @@ export const save = mutation({
   args: { actor: v.optional(v.string()), api: v.optional(v.boolean()), ...secret, clientId: v.string(), offerId: v.string(), verticalId: v.string(), name: v.string(), enabled: v.boolean(), includeDefault: v.boolean(), officialGuidelines: v.string(), internalOverrides: overrides, expectedVersion: v.number() },
   returns: v.any(), handler: async (ctx, args) => {
     authorize(args.secret);
+    if (args.clientId === 'acp' && args.verticalId === 'home-insurance' && args.includeDefault &&
+        (await destinations(ctx, args.clientId)).length) {
+      throw new ConvexError('Home Coverage Pro requires its own guidelines. Leave Auto Coverage Pro rules out.');
+    }
     if (!validVerticalId(args.verticalId)) throw new Error('Invalid vertical ID.');
     const catalog = VERTICAL_CATALOG.find(item => item[0] === args.verticalId);
     if (!catalog && !args.verticalId.startsWith('custom-')) throw new Error('Custom vertical IDs must start with custom-.');

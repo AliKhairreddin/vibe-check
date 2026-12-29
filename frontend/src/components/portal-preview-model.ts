@@ -16,7 +16,7 @@ export type Sandbox = {
 export type Update = (change: Partial<Sandbox>) => void;
 
 export const HCP_SET = 'guideline:hcp:home-insurance';
-export const HOME_NOTE = 'Derived from the Home/Renters section of ACP v1. Confirm Home rates, savings, discount limits, disclosure amount and brand wording before use. Auto pricing was excluded.';
+export const HOME_NOTE = 'Derived from the Home/Renters section of ACP v1. Auto pricing and disclosure amounts are excluded. Confirm Home rates and limits before adding them.';
 
 export function startPreview(data: Directory): Sandbox {
   const organizations: Organization[] = [], offers: Offer[] = [], sets: PreviewSet[] = [];

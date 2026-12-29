@@ -1,3 +1,4 @@
+import { listWorkspaceVerticals } from '@/lib/workspace-api';
 import { ReviewMetric, DecisionLayerLine } from './review-metrics';
 import { verticalLabel } from '../../../convex/verticalCatalog';
 import { useWorkspace } from './workspace-context';
@@ -213,6 +214,8 @@ function ClientInsights({ vertical }: { vertical?: ReviewVertical }) {
   const { clientId, publisherId, range } = useWorkspace();
   const isPublisher = session.role === 'publisher';
   const portal = session.portals.find(portal => portal.client_id === clientId);
+  const policies = useQuery({queryKey:['workspace-verticals',clientId], queryFn:() => listWorkspaceVerticals(clientId),
+    enabled:Boolean(clientId),staleTime:30_000});
   const filters = { ...dateBounds(range), vertical, overview: true };
   const query = useQuery({
     enabled: Boolean(portal),
@@ -232,7 +235,12 @@ function ClientInsights({ vertical }: { vertical?: ReviewVertical }) {
   const approvalRate = total ? Math.round((counts.green / total) * 100) : 0;
   const isLoading = query.isLoading;
   const failed = query.error ? query : null;
-  const displayVerticals = [...new Set([...VERTICALS.map(row => row.id), ...Object.keys(query.data?.verticals ?? {})])].map(id => VERTICALS.find(row => row.id === id) ?? { id, label: verticalLabel(id), icon: CarFront, description: `Performance and decision trends for ${verticalLabel(id).toLowerCase()} creatives.` });
+  const displayVerticals = [...new Set([...VERTICALS.map(row => row.id), ...Object.keys(query.data?.verticals ?? {})])].map(id => {
+    const row = policies.data?.find(v => v.verticalId === id);
+    const offer = row?.offerName ?? (isPublisher && row?.enabled === undefined ? row?.name : undefined);
+    const info = VERTICALS.find(item => item.id === id) ?? {id,label:verticalLabel(id),icon:CarFront,description:'Creative performance'};
+    return offer ? {...info,label:offer,description:'Creative performance and advertiser decisions for ' + offer + '.'} : info;
+  });
   const selectedVertical = vertical ? displayVerticals.find(item => item.id === vertical) ?? { id: vertical, label: verticalLabel(vertical), description: 'Creative performance', icon: CarFront } : null;
 
   return (
@@ -305,8 +313,8 @@ function ClientInsights({ vertical }: { vertical?: ReviewVertical }) {
             ) : (
               <EmptyState
                 title={range !== 'all' ? 'No creatives in this date range' : selectedVertical ? `No ${selectedVertical.label} creatives yet` : 'No creative data yet'}
-                description={range !== 'all' ? 'Choose a wider upload date range to see more results.' : selectedVertical?.id === 'home-insurance'
-                  ? 'Creatives assigned to Home Insurance during submission will appear here.'
+                description={range !== 'all' ? 'Choose a wider upload date range to see more results.' : selectedVertical
+                  ? 'Creatives submitted for this offer will appear here.'
                   : isPublisher ? 'Upload a creative to see your results here.' : 'Insights appear when publishers release creatives to you.'}
               />
             )}
