@@ -10,9 +10,15 @@ elif [[ $# -gt 1 ]]; then
   echo "Usage: scripts/test-batch-db.sh [git-ref]" >&2
   exit 2
 fi
-exec "$root/scripts/with-local-convex.sh" "$@" -- bash -ec '
+# Publisher fixtures occupy real plan slots. Exercise Live Scan in a separate
+# anonymous database so it cannot alter the directory or approval fixtures.
+suites=(e2e)
+if [[ $# -eq 0 ]]; then suites+=(acp_db); fi
+for suite in "${suites[@]}"; do
+  "$root/scripts/with-local-convex.sh" "$@" -- bash -ec '
   export PYTHONPATH="$PWD/backend" JOB_DATA_DIR="$PWD/jobs" CONVEX_HTTP_SECRET=batch-completion-test
   ./node_modules/.bin/convex env set CONVEX_HTTP_SECRET "$CONVEX_HTTP_SECRET"
   export PYTEST_ADDOPTS="$2"
-  exec "$1" -m pytest -q "$CONVEX_SOURCE_ROOT/tests/e2e"
-' bash "$python" "${PYTEST_ADDOPTS:-}"
+  exec "$1" -m pytest -q "$CONVEX_SOURCE_ROOT/tests/$3"
+' bash "$python" "${PYTEST_ADDOPTS:-}" "$suite"
+done

@@ -4161,6 +4161,8 @@ release_emails.register(app)
 partner_approvals.register(app)
 platform_monitoring.register(app)
 directory.register(app)
+from . import acp_live
+app.include_router(acp_live.router)
 from .review_pipeline import verification
 from . import activity, approval_settings
 activity.register(app)

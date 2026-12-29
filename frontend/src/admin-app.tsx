@@ -432,7 +432,7 @@ function AppSidebar({
               <SidebarMenu>
                 {canManageSettings && !isDemo() ? <ShellLink to="/activity" label="Activity log" icon={<Activity />} /> : null}
                 <ShellLink to="/learning" label="Learning" icon={<BrainCircuit />} />
-                <ShellLink to="/live-scans" label="Live scans" icon={<Radio />} />
+                {canManageSettings && !isDemo() ? <ShellLink to="/live-scans" label="Live scans" icon={<Radio />} /> : null}
                 {canManageSettings ? <ShellLink to="/automations" label="Automations" icon={<CalendarClock />} /> : null}
                 <ShellLink to="/developers/api" label="API docs" icon={<Code2 />} />
               </SidebarMenu>
@@ -4062,7 +4062,10 @@ const historyRoute = createRoute({
 const liveScansRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/live-scans',
-  component: LiveScansPage,
+  component: function PrivateLiveScans() {
+    const { canManageSettings } = useAdminAccess();
+    return canManageSettings && !isDemo() ? <LiveScansPage /> : <OwnerAccessRequired section="Live scans" />;
+  },
 });
 const reportRoute = createRoute({
   getParentRoute: () => rootRoute,

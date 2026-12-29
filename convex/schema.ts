@@ -7,7 +7,10 @@ import { deliveryFields, releaseSection } from './telegramMessageTypes.ts';
 import { statusSyncFields } from './lemonmaxxTypes.ts';
 import { directoryEntry, directoryPolicy } from '../shared/directory.ts';
 
+import { liveTables } from './acpLiveTypes.ts';
+
 export default defineSchema({
+  ...liveTables,
   directoryEntries: defineTable({
     entry: directoryEntry, revision: v.number(), updatedAt: v.number(),
   }).index('by_entry', ['entry.id']),

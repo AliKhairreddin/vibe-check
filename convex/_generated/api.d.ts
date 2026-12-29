@@ -8,6 +8,8 @@
  * @module
  */
 
+import type * as acpLive from "../acpLive.js";
+import type * as acpLiveTypes from "../acpLiveTypes.js";
 import type * as activity from "../activity.js";
 import type * as advertiserAccounts from "../advertiserAccounts.js";
 import type * as apiJobState from "../apiJobState.js";
@@ -68,6 +70,8 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  acpLive: typeof acpLive;
+  acpLiveTypes: typeof acpLiveTypes;
   activity: typeof activity;
   advertiserAccounts: typeof advertiserAccounts;
   apiJobState: typeof apiJobState;
