@@ -63,6 +63,7 @@ import type * as telegramMilestones from "../telegramMilestones.js";
 import type * as telegramNotifications from "../telegramNotifications.js";
 import type * as verticalCatalog from "../verticalCatalog.js";
 import type * as verticals from "../verticals.js";
+import type * as workspaceOffers from "../workspaceOffers.js";
 import type * as workspaces from "../workspaces.js";
 
 import type {
@@ -127,6 +128,7 @@ declare const fullApi: ApiFromModules<{
   telegramNotifications: typeof telegramNotifications;
   verticalCatalog: typeof verticalCatalog;
   verticals: typeof verticals;
+  workspaceOffers: typeof workspaceOffers;
   workspaces: typeof workspaces;
 }>;
 

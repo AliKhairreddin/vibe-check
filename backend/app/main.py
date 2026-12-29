@@ -316,10 +316,16 @@ def review_meta(
     batch_item_id: str,
     offer_ids: list[str] | None = None,
     snapshot=None,
+    destination: str | None = None,
 ) -> ReviewRequestMeta:
     if not 0.25 <= frame_interval_seconds <= 30:
         raise HTTPException(400, 'frame_interval_seconds must be between 0.25 and 30.')
     validate_review_text(ad_copy,policy_text,notes,manual_transcript)
+    if snapshot is None and destination and re.fullmatch(r'custom-offer-[a-f0-9]{32}',destination):
+        if not offer_ids or len(offer_ids) != 1:
+            raise HTTPException(422, 'Choose one advertiser for this offer.')
+        owner = offer_ids[0]
+        snapshot, _ = advertiser_verticals.review_snapshot({'clientId':owner, 'offerId':owner}, destination)
     offer_profiles,offer_outcomes=snapshot if snapshot is not None else resolve_review_offer_snapshot()
     if not offer_profiles:
         raise HTTPException(
@@ -684,8 +690,14 @@ def partner_review_meta(
         raise HTTPException(403, 'This partner is not permitted to submit custom policy supplements.')
     if not 0.25 <= frame_interval_seconds <= 30:
         raise HTTPException(400, 'frame_interval_seconds must be between 0.25 and 30.')
-    profiles,outcomes=resolve_review_offer_snapshot()
-    if offer_name is not None:
+    destination = (offer_name or '').strip().lower()
+    if re.fullmatch(r'custom-offer-[a-f0-9]{32}',destination):
+        owner = workspace_offers.require_partner_access(principal,destination)
+        (profiles,outcomes), _ = advertiser_verticals.review_snapshot({'clientId':owner,'offerId':owner},destination)
+    else:
+        destination = None
+        profiles,outcomes=resolve_review_offer_snapshot()
+    if offer_name is not None and not destination:
         selected_id=resolve_partner_offer_id(principal,offer_name)
         profiles=[profile for profile in profiles if profile.offer_id == selected_id]
         outcomes=[outcome for outcome in outcomes if outcome.offer_id == selected_id]
@@ -707,6 +719,7 @@ def partner_review_meta(
         scene_detection=scene_detection,
         offer_profiles=profiles,
         offer_outcomes=outcomes,
+        vertical=destination,
         api_partner_id=principal.partner_id,
         api_key_id=principal.api_key_id,
         api_external_id=external_id,
@@ -717,6 +730,9 @@ def resolve_partner_offer_id(principal:ApiPrincipal,offer_name:str)->str:
     name=' '.join(offer_name.split()).casefold()
     if not name:
         raise HTTPException(422,'offer_name must not be empty.')
+    if re.fullmatch(r'custom-offer-[a-f0-9]{32}',name):
+        workspace_offers.require_partner_access(principal,name)
+        return name
     profiles,_=resolve_review_offer_snapshot()
     matches=[profile for profile in profiles if name in {profile.offer_id.casefold(),' '.join(profile.display_name.split()).casefold()}]
     if len(matches) != 1:
@@ -2063,6 +2079,7 @@ async def partner_create_job(payload:ApiJobInput|ApiBatchJobInput,request:Reques
             media_kind=downloaded.media_kind,
             file_name=downloaded.file_name,
             file_size=downloaded.file_size,
+            **({'route_id':meta.vertical} if meta.vertical else {}),
             requested_offer_id=meta.primary_offer_id if payload.offer_name is not None else None,
             offer_name=meta.offer_profiles[0].display_name if payload.offer_name is not None else None,
         )
@@ -2160,6 +2177,7 @@ async def partner_create_review(
                 creative_name=creative_name,
                 external_id=external_id,
                 idempotency_key=idempotency_key,
+                **({'route_id':meta.vertical} if meta.vertical else {}),
                 requested_offer_id=meta.primary_offer_id if offer_name is not None else None,
                 offer_name=meta.offer_profiles[0].display_name if offer_name is not None else None,
                 media_kind='copy_only',
@@ -2215,6 +2233,7 @@ async def partner_create_review(
             creative_name=creative_name,
             external_id=external_id,
             idempotency_key=idempotency_key,
+            **({'route_id':meta.vertical} if meta.vertical else {}),
             requested_offer_id=meta.primary_offer_id if offer_name is not None else None,
             offer_name=meta.offer_profiles[0].display_name if offer_name is not None else None,
             media_kind=media_kind,
@@ -2588,6 +2607,7 @@ async def partner_complete_upload(
             creative_name=creative_name,
             external_id=external_id,
             idempotency_key=idempotency_key,
+            **({'route_id':meta.vertical} if meta.vertical else {}),
             requested_offer_id=meta.primary_offer_id if offer_name is not None else None,
             offer_name=meta.offer_profiles[0].display_name if offer_name is not None else None,
             media_kind=str(metadata['media_kind']),
@@ -3074,7 +3094,7 @@ async def create_review(request:Request, creative:UploadFile|None=File(None), vi
         policy_text,model,batch_id,batch_item_id,offer_ids='', '', '', '', context['offerId']
     upload=creative or video
     snapshot, selected_policy = advertiser_verticals.review_snapshot(context, vertical) if context else (None, None)
-    meta=review_meta(ad_copy, policy_text, notes, manual_transcript, model, frame_interval_seconds, scene_detection, batch_id, batch_item_id, parse_offer_ids(offer_ids), snapshot=snapshot)
+    meta=review_meta(ad_copy, policy_text, notes, manual_transcript, model, frame_interval_seconds, scene_detection, batch_id, batch_item_id, parse_offer_ids(offer_ids), snapshot=snapshot, destination=vertical)
     meta=meta.model_copy(update={'vertical':parse_review_vertical(vertical or ('auto-insurance' if not context else '')), **({'publisher_id':context['publisherId']} if context else {}),
         **({'vertical_policy_version':selected_policy['version'], 'vertical_policy_name':selected_policy['name'], 'vertical_uses_default':selected_policy['includeDefault']} if selected_policy else {})})
     if upload is None:
@@ -3529,7 +3549,7 @@ async def create_drive_review(payload: CreateDriveReview):
         payload.scene_detection,
         payload.batch_id or '',
         payload.batch_item_id or '',
-        payload.offer_ids,
+        payload.offer_ids, destination=payload.vertical,
     )
     meta=meta.model_copy(update={'vertical':payload.vertical})
     job_id = uuid.uuid4().hex
@@ -3663,7 +3683,7 @@ async def complete_chunked_upload(
         raise HTTPException(409, 'Upload size does not match; restart this upload.')
 
     snapshot, selected_policy = advertiser_verticals.review_snapshot(context, vertical) if context else (None, None)
-    meta=review_meta(ad_copy, policy_text, notes, manual_transcript, model, frame_interval_seconds, scene_detection, batch_id, batch_item_id, parse_offer_ids(offer_ids), snapshot=snapshot)
+    meta=review_meta(ad_copy, policy_text, notes, manual_transcript, model, frame_interval_seconds, scene_detection, batch_id, batch_item_id, parse_offer_ids(offer_ids), snapshot=snapshot, destination=vertical)
     meta=meta.model_copy(update={'vertical':parse_review_vertical(vertical or ('auto-insurance' if not context else '')), **({'publisher_id':context['publisherId']} if context else {}),
         **({'vertical_policy_version':selected_policy['version'], 'vertical_policy_name':selected_policy['name'], 'vertical_uses_default':selected_policy['includeDefault']} if selected_policy else {})})
     media_path = upload_dir / str(metadata['file_name'])
@@ -3707,7 +3727,7 @@ def create_review_batch(payload:CreateReviewBatch):
     if any(not BATCH_ID_PATTERN.fullmatch(item.item_id) for item in payload.items):
         raise HTTPException(400, 'Invalid batch item id')
     offer_snapshot=review_meta(
-        '', '', '', '', '', 1.0, False, '', '', payload.offer_ids or None
+        '', '', '', '', '', 1.0, False, '', '', payload.offer_ids or None, destination=payload.items[0].vertical
     )
     return create_batch(
         payload.batch_id,
@@ -3894,7 +3914,7 @@ async def retry_batch_drive_item(
         context.scene_detection,
         batch_id,
         item_id,
-        offer_ids,
+        offer_ids, destination=item.vertical,
     )
     meta=meta.model_copy(update={
         'vertical':item.vertical or classify_review_vertical(file_name),
@@ -4153,7 +4173,8 @@ from . import billing
 billing.register(app)
 from . import signup
 signup.register(app)
-from . import advertiser_guidelines, advertiser_verticals
+from . import advertiser_guidelines, advertiser_verticals, workspace_offers
+workspace_offers.register(app)
 advertiser_guidelines.register(app)
 advertiser_verticals.register(app)
 workspaces.register(app)

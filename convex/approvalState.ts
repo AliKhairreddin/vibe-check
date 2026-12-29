@@ -1,3 +1,4 @@
+import { binding, isOfferKey } from './offerRoutes.ts';
 import { activeMode } from './approvalTypes.ts';
 import type { Doc } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server.js';
@@ -12,6 +13,13 @@ export async function settings(ctx: QueryCtx, offerId: string) {
 // The submission owns the creative, even when an admin releases a mixed batch.
 // Publisher and advertiser revisions are independent version sequences.
 export async function releaseSettings(ctx: QueryCtx, offerId: string, jobId: string) {
+  const stat=await ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id',
+    q=>q.eq('jobId',jobId).eq('offerId',offerId)).unique();
+  if(stat?.vertical && isOfferKey(stat.vertical)){
+    const offer=await binding(ctx,stat.vertical);
+    if(offer?.clientId===offerId && offer.approvalMode)
+      return {mode:activeMode(offer.approvalMode),settingsVersion:offer.revision,settingsPublisherId:undefined};
+  }
   const submission = await ctx.db.query('publisherSubmissions').withIndex('by_client_id_and_job_id',
     q => q.eq('clientId', offerId).eq('jobId', jobId)).unique();
   if (submission) {

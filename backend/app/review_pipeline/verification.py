@@ -117,14 +117,14 @@ def policy_for(job):
     if row and (row['version'] or row['enabled']):
         if not row['enabled']:
             raise Incomplete('The selected vertical is paused')
-        vertical = OfferVerticalPolicy(vertical_id=row['verticalId'], name=row['name'], enabled=True,
+        vertical = OfferVerticalPolicy(vertical_id=row['verticalId'], category_id=row.get('categoryId'), name=row['name'], enabled=True,
             include_default=row['includeDefault'], official_guidelines=row['officialGuidelines'], version=row['version'],
             internal_overrides=[{**rule, 'override_id': rule['overrideId']} for rule in row['internalOverrides']])
         base = compose_policy(base, vertical)
     elif not base.enabled or job['original']['verticalVersion'] or job['offerId'] in {'kissterra', 'lead-economy', 'smart-financial'}:
         raise Incomplete('Active guidelines are required for this vertical')
     rules = [{'override_id': r.override_id, 'title': r.title, 'guidance': r.guidance} for r in base.internal_overrides if r.enabled]
-    vertical_id = (row or {}).get('verticalId')
+    vertical_id = (row or {}).get('categoryId') or (row or {}).get('verticalId')
     return {'guidelines': base.official_guidelines, 'rules': rules,
             'review_criteria': review_criteria(base.offer_id, vertical_id, rules, base.official_guidelines)}
 

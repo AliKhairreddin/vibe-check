@@ -2,7 +2,8 @@ import { activeMode } from './approvalTypes.ts';
 import { MAX_BATCH_ITEMS } from '../shared/reviewLimits.ts';
 import { log } from './activity.ts';
 import { selectedVertical } from './verticals.ts';
-import { v } from 'convex/values';
+import { canSubmit } from './offerRoutes.ts';
+import { v, ConvexError } from 'convex/values';
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server.js';
 import { requireBillingAccess } from './billing.ts';
 
@@ -113,7 +114,9 @@ export const claimSubmission = mutation({
   args: { ...secret, clientId: v.string(), publisherId: v.string(), jobId: v.string(), verticalId: v.optional(v.string()),
     uploadGroup: v.optional(v.string()), uploadIndex: v.optional(v.number()) }, returns: v.null(), handler: async (ctx, args) => {
     authorize(args.secret);
-    if (args.verticalId && !(await selectedVertical(ctx, args.clientId, args.verticalId))?.enabled) throw new Error('This vertical is no longer active. Choose another vertical.');
+    if (args.verticalId && (!await canSubmit(ctx,args.clientId,args.verticalId,args.publisherId) ||
+        !(await selectedVertical(ctx, args.clientId, args.verticalId))?.enabled))
+      throw new ConvexError('This offer is no longer available. Choose another offer.');
     await requireBillingAccess(ctx, args.clientId);
     const row = await publisher(ctx, args.publisherId);
     if (!row || row.clientId !== args.clientId || row.status !== 'active') throw new Error('Publisher unavailable');

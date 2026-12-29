@@ -9,7 +9,7 @@ import type { Directory, DirectoryPolicy } from '../shared/directory.ts';
 
 // A workspace is the authorization boundary. Names and editable directory relationships
 // must never decide which workspace's policies, publishers or integrations are used.
-import { routes, destinations } from './offerRoutes.ts';
+import { routes, destinations, routeById, allRoutes, binding, isOfferKey } from './offerRoutes.ts';
 import { log } from './activity.ts';
 
 const secret = {secret: v.string()};
@@ -48,8 +48,9 @@ async function examine(ctx: QueryCtx, data: Directory, route: typeof routes[numb
   const target = revision ?? set?.revision ?? 0;
   const doc = guideline && guideline.organizationId === organizationId ? await policyDoc(ctx, guidelineId, target) : null;
   const owner = get(organizationId)?.entry;
-  const publishers = members.map(p => ({name: p.name, status: data.accounts.find(a => a.id === 'membership:' + p.publisherId)?.status,
-    mode: p.approvalMode ? activeMode(p.approvalMode) : approval.mode, override: !!p.approvalMode}));
+  const managed = isOfferKey(id) ? await binding(ctx, id) : null;
+  const publishers = members.filter(p=>!managed?.publisherIds || managed.publisherIds.includes(p.publisherId)).map(p => ({name: p.name, status: data.accounts.find(a => a.id === 'membership:' + p.publisherId)?.status,
+    mode: managed?.approvalMode ?? (p.approvalMode ? activeMode(p.approvalMode) : approval.mode), override: !!p.approvalMode}));
   const partners = data.integrations.filter(i => !i.allowed.length || i.allowed.includes(clientId) || i.shared.includes(clientId))
     .map(i => ({name:i.name, status:i.status, keys:i.activeKeys, shared:i.shared.includes(clientId),
       allowed: !i.allowed.length || i.allowed.includes(clientId), scopes:i.scopes}));
@@ -61,7 +62,8 @@ async function examine(ctx: QueryCtx, data: Directory, route: typeof routes[numb
   else if (entry.organizationId !== organizationId || entry.vertical !== vertical) reasons.push('Check workspace and category');
   if (!doc || !set?.revision || !offer?.revision) reasons.push('Missing saved guidelines or assignment');
   if (guideline?.source && guideline.source.vertical !== vertical) reasons.push('The assigned guidelines belong to a different category');
-  if (!base?.enabled || !current?.enabled || current.includeDefault && !base.officialGuidelines.trim()) reasons.push('Review path inactive');
+  if (!base || (!managed && !base.enabled) || !current?.enabled || current.includeDefault && !base.officialGuidelines.trim()) reasons.push('Review path inactive');
+  if (guidelineId.startsWith('set:') && !guidelineId.startsWith('set:'+(managed?.categoryId ?? verticalId)+':')) reasons.push('Select guidelines for this category');
   if (doc && doc.policy.internalOverrides.length > 100) reasons.push('More than 100 internal rules');
   const learning = {enabled: !!state?.enabled, version: state?.version ?? 0,
     count: learned && learned.guidelineVersion === base?.version ? learned.lessons.length : 0};
@@ -70,9 +72,9 @@ async function examine(ctx: QueryCtx, data: Directory, route: typeof routes[numb
   const summary = {id, clientId, verticalId, name: entry?.name ?? vertical, confirmed: !!entry?.confirmed,
     company: owner?.kind === 'organization' ? owner.name : clientId, guidelineId, guideline: guideline?.name ?? '',
     revision: target, latest: set?.revision ?? 0, baseVersion: base?.version, verticalVersion: version,
-    learning, approval: approval.mode, publishers, partners, stale, reasons, stamp,
+    learning, approval: managed?.approvalMode ?? approval.mode, publishers, partners, stale, reasons, stamp,
     history: history.map(({_id, _creationTime, ...rest}) => rest)};
-  if (!doc || !current?.enabled || !base?.enabled || reasons.length) return {summary, inputs:null};
+  if (!doc || !current?.enabled || !base || reasons.length) return {summary, inputs:null};
   const text = current.officialGuidelines.trim();
   const combined = [current.includeDefault ? base.officialGuidelines : '', text ? 'Vertical guidelines: ' + current.name + '\n' + text : ''].filter(Boolean).join('\n\n');
   const rules = [...(current.includeDefault ? base.internalOverrides : []), ...current.internalOverrides];
@@ -82,7 +84,7 @@ async function examine(ctx: QueryCtx, data: Directory, route: typeof routes[numb
   // through the same API. HCP has a fully independent Home revision.
   const updateBase = id === 'offer:acp' && !version && !same;
   const proposedBase = updateBase ? {...base, ...doc.policy, version:base.version + 1} : base;
-  const proposed = same || updateBase ? current : {clientId, verticalId, name: current.name, enabled: true, includeDefault:false,
+  const proposed = same || updateBase ? current : {clientId, verticalId, name: current.name, enabled: true, includeDefault:false, ...(managed ? {categoryId:managed.categoryId} : {}),
     ...doc.policy, version: version + 1, updatedAt: 0};
   if (getConvexSize(proposedBase) > 900000 || getConvexSize(proposed) > 900000 || proposed.officialGuidelines.length + proposed.name.length + 22 > 200000) {
     summary.reasons.push('Policy exceeds review size limit');
@@ -113,7 +115,7 @@ async function plannedDirectory(ctx:QueryCtx) {
 }
 
 async function inspect(ctx: QueryCtx, id: string, revision?: number) {
-  const route = routes.find(r => r.id === id);
+  const route = await routeById(ctx,id);
   if (!route) throw new ConvexError('Unknown review route');
   const {summary, inputs} = await examine(ctx, await plannedDirectory(ctx), route, revision);
   return {summary, inputs};
@@ -128,7 +130,7 @@ export const details = query({args: {...secret, ...target}, handler: (ctx, args)
 export const overview = query({args:secret, handler:async (ctx, args) => {
   authorize(args.secret);
   const data = await snapshot(ctx);
-  const results = await Promise.all(routes.map(r => examine(ctx, data, r)));
+  const results = await Promise.all((await allRoutes(ctx)).map(r => examine(ctx, data, r)));
   return results.map(r => r.summary);
 }});
 
@@ -137,11 +139,11 @@ export const labels = query({args: {...secret, clientId:v.optional(v.string())},
   authorize(args.secret);
   const labels = await destinations(ctx,args.clientId);
   return Promise.all(labels.map(async label => {
-    const route = routes.find(r => r.id === label.id)!;
+    const route = (await routeById(ctx,label.id))!;
     const owner = await ctx.db.query('directoryEntries').withIndex('by_entry',
       q => q.eq('entry.id',route.organizationId)).unique();
     const policy = await selectedVertical(ctx,route.clientId,route.verticalId);
-    return {...label,company:owner?.entry.kind === 'organization' ? owner.entry.name : '',enabled:!!policy?.enabled};
+    return {...label,...(policy && 'categoryId' in policy && policy.categoryId ? {categoryId:policy.categoryId} : {}),company:owner?.entry.kind === 'organization' ? owner.entry.name : '',enabled:!!policy?.enabled};
   }));
 }});
 
@@ -153,7 +155,7 @@ async function publish(ctx: MutationCtx, items: Publication[], initial: boolean)
   // Validate every binding before the first write. In particular ACP and HCP
   // must both be compared against the *same* pre-split shared base.
   const plans = await Promise.all(items.map(async item => {
-    const route = routes.find(r => r.id === item.id);
+    const route = await routeById(ctx,item.id);
     if (!route) throw new ConvexError('Unknown review route');
     const plan = await examine(ctx, data, route, item.revision);
     const {summary, inputs} = plan;

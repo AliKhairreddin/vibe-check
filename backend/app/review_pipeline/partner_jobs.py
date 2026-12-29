@@ -39,7 +39,7 @@ async def drain_partner_jobs(timeout_seconds: float = 10 * 60) -> dict:
 
 def submit_batch(principal: ApiPrincipal, payload: ApiBatchJobInput, meta: ReviewRequestMeta, idempotency_key: str, max_bytes: int) -> dict:
     canonical = payload.model_dump(mode='json')
-    canonical['offer_name'] = meta.primary_offer_id
+    canonical['offer_name'] = meta.vertical if (meta.vertical or '').startswith('custom-offer-') else meta.primary_offer_id
     args = {
         'partnerId': principal.partner_id, 'apiKeyId': principal.api_key_id,
         'batchId': f'batch_{uuid.uuid4().hex}',
@@ -48,6 +48,8 @@ def submit_batch(principal: ApiPrincipal, payload: ApiBatchJobInput, meta: Revie
         'requestMeta': meta.model_dump_json(), 'maxBytes': max_bytes,
         'creatives': [{'jobId': uuid.uuid4().hex, 'assetId': c.asset_id, 'creativeName': c.creative_name, 'mediaUrl': c.media_url} for c in payload.creatives],
     }
+    if (meta.vertical or '').startswith('custom-offer-'):
+        args['routeId'] = meta.vertical
     if idempotency_key:
         args['idempotencyKey'] = idempotency_key
     return _convex_call('mutation', 'apiJobs:submit', args)
@@ -109,7 +111,7 @@ async def _process_remote_job(claim: dict) -> tuple[bool, bool, str]:
     initial_status = JobStatus.processing_image if downloaded.media_kind == 'image' else JobStatus.processing_video
     await asyncio.to_thread(storage.set_status, job_id, initial_status, 1, 'Creative downloaded; starting analysis',
                             downloaded.file_name, downloaded.file_size, False, True,
-                            offer_ids=meta.offer_ids, primary_offer_id=meta.primary_offer_id)
+                            offer_ids=meta.offer_ids, primary_offer_id=meta.primary_offer_id, vertical=meta.vertical)
     await process_job(job_id, downloaded.path, downloaded.media_kind, meta)
     record = await asyncio.to_thread(storage.get_status, job_id)
     return record.status == JobStatus.complete, True, record.message

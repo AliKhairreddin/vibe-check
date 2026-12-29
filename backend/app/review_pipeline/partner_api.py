@@ -644,6 +644,7 @@ def claim_api_review(
     file_name: str,
     file_size: int | None,
     requested_offer_id: str | None = None,
+    route_id: str | None = None,
     offer_name: str | None = None,
 ) -> dict[str, Any]:
     args: dict[str, Any] = {
@@ -661,6 +662,8 @@ def claim_api_review(
         args['fileSize'] = file_size
     if idempotency_key:
         args['idempotencyKey'] = idempotency_key
+    if route_id:
+        args['routeId'] = route_id
     if requested_offer_id:
         args['requestedOfferId'] = requested_offer_id
         args['offerName'] = offer_name or requested_offer_id

@@ -262,7 +262,7 @@ const versionField: RequestField = { name: 'expected_version', location: 'json',
 const endpoints: Endpoint[] = [
   {
     id: 'job-offers', group: 'simple-jobs', method: 'GET', path: '/api/v1/offers',
-    title: 'List available offers', description: 'Use an enabled offer ID or its exact display name as offer_name.', scope: 'reviews:read',
+    title: 'List available offers', description: 'Use an enabled offer ID or its exact display name as offer_name. For a new self-service offer, use the permanent API offer ID from the advertiser’s Offers page. The default catalog stays the same.', scope: 'reviews:read',
   },
   {
     id: 'create-batch-job', group: 'simple-jobs', method: 'POST', path: '/api/v1/jobs',

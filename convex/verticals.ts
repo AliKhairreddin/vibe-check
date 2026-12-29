@@ -1,4 +1,4 @@
-import { destinations, workspaces } from './offerRoutes.ts';
+import { destinations, workspaces, bindings, canSubmit, isOfferKey } from './offerRoutes.ts';
 import { log } from './activity.ts';
 import { v, getConvexSize, ConvexError } from 'convex/values';
 import { query, mutation, internalMutation, type QueryCtx, type MutationCtx } from './_generated/server.js';
@@ -24,35 +24,47 @@ export async function selectedVertical(ctx: QueryCtx | MutationCtx, clientId: st
     ?? defaultVertical(clientId, verticalId);
 }
 export const list = query({
-  args: { ...secret, clientId: v.string(), publisher: v.optional(v.boolean()), portal: v.optional(v.boolean()) }, returns: v.any(),
+  args: { ...secret, clientId: v.string(), publisher: v.optional(v.boolean()), publisherId:v.optional(v.string()), portal: v.optional(v.boolean()) }, returns: v.any(),
   handler: async (ctx, args) => {
     authorize(args.secret);
-    const rows = await ctx.db.query('advertiserVerticals').withIndex('by_client_id', q => q.eq('clientId', args.clientId)).take(150);
+    const table=ctx.db.query('advertiserVerticals');
+    const rows=args.portal ? await table.withIndex('by_client_id', q=>q.eq('clientId',args.clientId)).take(2001)
+      : await table.withIndex('by_client_category',q=>q.eq('clientId',args.clientId).eq('categoryId',undefined)).take(150);
+    if(rows.length>2000) throw new ConvexError('Directory capacity reached');
+    const managed=args.portal ? await bindings(ctx,args.clientId) : [];
     const saved = new Map(rows.map(row => [row.verticalId, row]));
     const all = VERTICAL_CATALOG.map(([id, , group]) => ({ ...(saved.get(id) ?? defaultVertical(args.clientId, id)!), group }));
     const custom = rows.filter(row => !VERTICAL_CATALOG.some(item => item[0] === row.verticalId)).map(row => ({ ...row, group: 'Custom' }));
     const offers = args.portal ? await destinations(ctx, args.clientId) : [];
     const base = args.publisher && offers.length ? await ctx.db.query('offerProfiles')
       .withIndex('by_offer_id', q => q.eq('offerId',args.clientId)).unique() : null;
-    return [...all, ...custom].map(row => {
+    return [...all, ...custom].filter(row=>{
+      if(!isOfferKey(row.verticalId)) return true;
+      const item=managed.find(m=>m.offerId===row.verticalId);
+      return item && !item.archived && (!args.publisher || !item.publisherIds || !!args.publisherId && item.publisherIds.includes(args.publisherId));
+    }).map(row => {
       const offer = offers.find(o => o.verticalId === row.verticalId);
       return {...row,
         ...(args.portal && offer ? {offerName:offer.name} : {})};
     }).filter(row => !args.publisher || (row.enabled && (!row.includeDefault || !offers.length ||
       !!(base?.enabled && base.officialGuidelines.trim())))).map(row => args.publisher
       ? { verticalId: row.verticalId, name: row.offerName ?? row.name }
-      : { verticalId: row.verticalId, name: row.name, ...(row.offerName ? {offerName:row.offerName} : {}), enabled: row.enabled, includeDefault: row.includeDefault,
+      : { verticalId: row.verticalId, name: row.name, ...('categoryId' in row && row.categoryId ? {categoryId:row.categoryId} : {}), ...(row.offerName ? {offerName:row.offerName} : {}), enabled: row.enabled, includeDefault: row.includeDefault,
         officialGuidelines: row.officialGuidelines, internalOverrides: row.internalOverrides, version: row.version, updatedAt: row.updatedAt, group: row.group });
   },
 });
 export const reviewPolicy = query({
-  args: { ...secret, clientId: v.string(), offerId: v.string(), verticalId: v.string() }, returns: v.any(),
+  args: { ...secret, clientId: v.string(), offerId: v.string(), verticalId: v.string(), publisherId:v.optional(v.string()) }, returns: v.any(),
   handler: async (ctx, args) => {
     authorize(args.secret);
+    if(args.clientId!==args.offerId || args.publisherId && !await canSubmit(ctx,args.clientId,args.verticalId,args.publisherId))
+      throw new ConvexError('Offer unavailable');
     const policy = await selectedVertical(ctx, args.clientId, args.verticalId);
     const base = await ctx.db.query('offerProfiles').withIndex('by_offer_id', q => q.eq('offerId', args.offerId)).unique();
     const offers = await destinations(ctx, args.clientId);
     const offer = offers.find(o => o.verticalId === args.verticalId);
+    if(isOfferKey(args.verticalId) && (!offer || !policy || !('categoryId' in policy) || !policy.categoryId))
+      throw new ConvexError('Offer unavailable');
     return { policy, base: base ? publicProfile(base) : null, ...(offer ? {offerName:offer.name} : {}) };
   },
 });
@@ -70,7 +82,7 @@ export const reviewCatalog = query({
       if (!base) throw new Error('Offer profile not found.');
       const offers = await destinations(ctx, offerId);
       if (offerId === 'acp' && !offers.length) return publicProfile(base);
-      const rows = await ctx.db.query('advertiserVerticals').withIndex('by_client_id', q => q.eq('clientId', offerId)).take(121);
+      const rows = await ctx.db.query('advertiserVerticals').withIndex('by_client_category', q => q.eq('clientId', offerId).eq('categoryId',undefined)).take(121);
       if (rows.length > 120) throw new Error('Too many vertical policies.');
       const saved = new Map(rows.map(row => [row.verticalId, row]));
       const policies = [...rows, ...LEGACY_VERTICALS.filter(id => !saved.has(id)).map(id => defaultVertical(offerId, id)!)];
@@ -138,6 +150,7 @@ export const save = mutation({
   args: { actor: v.optional(v.string()), api: v.optional(v.boolean()), ...secret, clientId: v.string(), offerId: v.string(), verticalId: v.string(), name: v.string(), enabled: v.boolean(), includeDefault: v.boolean(), officialGuidelines: v.string(), internalOverrides: overrides, expectedVersion: v.number() },
   returns: v.any(), handler: async (ctx, args) => {
     authorize(args.secret);
+    if(isOfferKey(args.verticalId)) throw new ConvexError('Manage this offer in Offers');
     if (args.clientId === 'acp' && args.verticalId === 'home-insurance' && args.includeDefault &&
         (await destinations(ctx, args.clientId)).length) {
       throw new ConvexError('Home Coverage Pro requires its own guidelines. Leave Auto Coverage Pro rules out.');
@@ -150,7 +163,7 @@ export const save = mutation({
     const existing = await ctx.db.query('advertiserVerticals').withIndex('by_client_and_vertical', q => q.eq('clientId', args.clientId).eq('verticalId', args.verticalId)).unique();
     if (args.expectedVersion !== (existing?.version ?? 0)) throw new Error('Vertical changed since you opened it. Reload before saving.');
     if (!existing) {
-      const rows = await ctx.db.query('advertiserVerticals').withIndex('by_client_id', q => q.eq('clientId', args.clientId)).take(120);
+      const rows = await ctx.db.query('advertiserVerticals').withIndex('by_client_category', q => q.eq('clientId', args.clientId).eq('categoryId',undefined)).take(120);
       if (rows.length >= 120) throw new Error('A workspace supports up to 120 saved verticals.');
     }
     if (args.enabled && args.includeDefault) {

@@ -30,7 +30,7 @@ export const VERTICAL_CATALOG = [
   ['business-services', 'Business Services', 'Other industries'], ['internet-telecom', 'Internet & Telecom', 'Other industries'],
   ['entertainment', 'Entertainment', 'Other industries'], ['nonprofit', 'Nonprofit', 'Other industries'],
 ] as const;
-export const verticalLabel = (id: string) => VERTICAL_CATALOG.find(item => item[0] === id)?.[1]
+export const verticalLabel = (id: string) => /^custom-offer-[a-f0-9]{32}$/.test(id) ? 'Unavailable offer' : VERTICAL_CATALOG.find(item => item[0] === id)?.[1]
   ?? id.replace(/^custom-/, '').replace(/-[a-f0-9]{8}$/, '').split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 export const validVerticalId = (id: string) => /^[a-z0-9][a-z0-9-]{0,79}$/.test(id);
 export const LEGACY_VERTICALS = ['auto-insurance', 'home-insurance'];

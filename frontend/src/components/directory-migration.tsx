@@ -27,6 +27,7 @@ const path = '/api/admin/directory/migration';
 
 function status(row:Offer) {
   const live = row.history[0];
+  if (row.reasons.includes('Review path inactive')) return 'Inactive';
   if (row.reasons.length) return 'Needs attention';
   if (row.stale) return 'Workspace changed';
   if (!live) return 'Pending';
@@ -76,6 +77,7 @@ function result(value:Result) {
 }
 
 function Checks({value}:{value:Comparison}) {
+  if ('advertiser' in value) return <p className="text-xs text-muted-foreground">Saved in the advertiser portal</p>;
   const same = value.cases.filter(c => c.same).length;
   return <details className="rounded-xl border p-3">
     <summary className="cursor-pointer font-medium">{same} of {value.cases.length} synthetic checks matched</summary>

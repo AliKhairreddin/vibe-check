@@ -33,7 +33,7 @@ def call(function: str, args: dict, *, mutation: bool = False):
     except RuntimeError as exc:
         # Only expose our known business errors, never backend traces or secrets.
         message = str(exc)
-        for public in ('Publisher limit reached. Contact AdChecked to upgrade.', 'Monthly review allowance reached. Contact your advertiser to upgrade.', 'This vertical is no longer active. Choose another vertical.', 'Invitation expired or already used', 'Only completed, available creatives can be shared', 'Username already exists', 'This login is managed by the publisher organization'):
+        for public in ('Publisher limit reached. Contact AdChecked to upgrade.', 'Monthly review allowance reached. Contact your advertiser to upgrade.', 'This offer is no longer available. Choose another offer.', 'This vertical is no longer active. Choose another vertical.', 'Invitation expired or already used', 'Only completed, available creatives can be shared', 'Username already exists', 'This login is managed by the publisher organization'):
             if public in message:
                 raise HTTPException(409, public) from None
         raise HTTPException(503, 'Could not update the workspace. Please retry.') from None

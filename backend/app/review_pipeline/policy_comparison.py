@@ -27,7 +27,7 @@ CASES = [
 
 def compose(base, row):
     return compose_policy(OfferProfile.model_validate(base), OfferVerticalPolicy(
-        vertical_id=row['verticalId'], name=row['name'], enabled=row['enabled'],
+        vertical_id=row['verticalId'], category_id=row.get('categoryId'), name=row['name'], enabled=row['enabled'],
         include_default=row['includeDefault'], official_guidelines=row['officialGuidelines'],
         version=row['version'], internal_overrides=[
             {**rule, 'override_id': rule['overrideId']} for rule in row['internalOverrides']]))
@@ -62,7 +62,7 @@ def _evaluate(profile, vertical, criteria, case):
 
 def _side(base, row):
     profile = compose(base, row)
-    criteria = review_criteria(profile.offer_id, row['verticalId'], build_internal_override_context(profile),
+    criteria = review_criteria(profile.offer_id, row.get('categoryId') or row['verticalId'], build_internal_override_context(profile),
                                build_policy_context('', profile)[0])
     release = policy_for({'base': base, 'policy': row})
     reports = [_evaluate(profile, row['verticalId'], criteria, case) for case in CASES]

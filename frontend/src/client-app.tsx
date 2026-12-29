@@ -21,6 +21,7 @@ import {
   ClientVerticalPage,
 } from '@/components/client-insights';
 import { PublishersPage, PublisherUploadsPage, ClientSharedLinksPage, ClientPlanPage } from '@/components/publisher-pages';
+import { WorkspaceOffersPage } from '@/components/workspace-offers';
 import { WorkspaceSetupPage } from '@/components/workspace-setup';
 import { ClientSettingsPage } from '@/components/client-settings';
 import { SharedReviewQueue } from '@/components/shared-review-queue';
@@ -118,6 +119,7 @@ const router = createRouter({
     createRoute({ getParentRoute: () => rootRoute, path: '/client/setup', beforeLoad: () => { throw redirect({ to: '/client/guidelines' }); } }),
     createRoute({ getParentRoute: () => rootRoute, path: '/client/guidelines', component: WorkspaceSetupPage }),
     createRoute({ getParentRoute: () => rootRoute, path: '/client/approvals', component: ApprovalSettingsPage }),
+    createRoute({ getParentRoute: () => rootRoute, path: '/client/offers', component: WorkspaceOffersPage }),
     publishersRoute,
     sharesRoute,
     planRoute,

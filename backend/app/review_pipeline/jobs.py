@@ -132,7 +132,7 @@ def build_review_evidence(
             'offer_id': profile.offer_id,
             'display_name': profile.display_name,
             'guideline_version': profile.version,
-            'vertical': meta.vertical,
+            'vertical': profile.review_category or meta.vertical,
         },
         'source_definitions': {
             'ad_copy': ('Extracted landing page text including headings, links and disclosures.' if meta.landing_page_url

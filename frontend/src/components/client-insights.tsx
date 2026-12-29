@@ -235,7 +235,7 @@ function ClientInsights({ vertical }: { vertical?: ReviewVertical }) {
   const approvalRate = total ? Math.round((counts.green / total) * 100) : 0;
   const isLoading = query.isLoading;
   const failed = query.error ? query : null;
-  const displayVerticals = [...new Set([...VERTICALS.map(row => row.id), ...Object.keys(query.data?.verticals ?? {})])].map(id => {
+  const displayVerticals = [...new Set([...(policies.data?.some(row=>row.offerName || isPublisher && row.enabled===undefined) ? policies.data.filter(row=>row.enabled!==false).map(row=>row.verticalId) : VERTICALS.map(row=>row.id)), ...Object.keys(query.data?.verticals ?? {})])].map(id => {
     const row = policies.data?.find(v => v.verticalId === id);
     const offer = row?.offerName ?? (isPublisher && row?.enabled === undefined ? row?.name : undefined);
     const info = VERTICALS.find(item => item.id === id) ?? {id,label:verticalLabel(id),icon:CarFront,description:'Creative performance'};
@@ -248,7 +248,7 @@ function ClientInsights({ vertical }: { vertical?: ReviewVertical }) {
       <div className="grid gap-5">
         <section className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
           <div className="grid gap-1">
-            <p className="text-sm font-medium text-muted-foreground">{isPublisher ? `${session.publisher_name ?? session.username} / ${portal?.display_name ?? 'Advertiser'}` : selectedVertical ? 'Performance by insurance line' : 'Workspace overview'}</p>
+            <p className="text-sm font-medium text-muted-foreground">{isPublisher ? `${session.publisher_name ?? session.username} / ${portal?.display_name ?? 'Advertiser'}` : selectedVertical ? policies.data?.some(row=>row.offerName) ? 'Offer performance' : 'Performance by insurance line' : 'Workspace overview'}</p>
             <h1 className="font-heading wrap-anywhere text-2xl font-semibold tracking-tight sm:text-3xl">{selectedVertical?.label ?? (isPublisher ? 'Overview' : 'Creative performance')}</h1>
             <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
               {selectedVertical?.description ?? (isPublisher ? 'Track your creative results, advertiser decisions, and batch performance for this advertiser.' : 'See effective results, decision progress, and batch performance across every creative.')}

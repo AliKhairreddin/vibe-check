@@ -1,4 +1,10 @@
 import { requestJson, type CreativeText, type OfferProfile, type ClientSession, type ClientReviewItem, type ClientReviewList, type OfferResult, type ReviewEvidenceFrame } from './api';
+import { isDemo } from './demo';
+
+// Rezono's legacy client portal represents an agency. Convex checks the actual
+// organization role and workspace status for every offer operation.
+export const supportsOfferManagement = (clientId: string) => !isDemo() && clientId !== 'rezono';
+
 export type ApprovalMode = 'manual' | 'balanced' | 'automatic';
 type PublisherApproval = { approvalMode: ApprovalMode | null; approvalVersion: number };
 export type Publisher = PublisherApproval & { managedLogin?: boolean; publisherId: string; name: string; username: string; status: 'invited' | 'active' | 'suspended'; createdAt: number; inviteExpiresAt: number | null };
@@ -54,7 +60,7 @@ export const importWorkspaceGuidelines = (clientId: string, file: File) => {
 export type OrganizedGuidelines = { text: string; removed: { text: string; reason: string }[] };
 export const organizeWorkspaceGuidelines = (clientId: string, text: string) => requestJson<OrganizedGuidelines>(`${base(clientId)}/guidelines/organize`, json({ text }));
 
-export type WorkspaceVertical = { offerName?: string; verticalId: string; name: string; group: string; enabled: boolean; includeDefault: boolean; officialGuidelines: string; internalOverrides: { overrideId: string; title: string; guidance: string; rationale: string; enabled: boolean }[]; version: number; updatedAt: number };
+export type WorkspaceVertical = { categoryId?: string; offerName?: string; verticalId: string; name: string; group: string; enabled: boolean; includeDefault: boolean; officialGuidelines: string; internalOverrides: { overrideId: string; title: string; guidance: string; rationale: string; enabled: boolean }[]; version: number; updatedAt: number };
 export const listWorkspaceVerticals = (clientId: string) => requestJson<WorkspaceVertical[]>(`${base(clientId)}/verticals`);
 export const listPublisherVerticals = (clientId: string) => requestJson<{ verticalId: string; name: string; enabled?: boolean }[]>(`${base(clientId)}/verticals`);
 export const saveWorkspaceVertical = (clientId: string, verticalId: string, data: { name: string; enabled: boolean; include_default: boolean; official_guidelines: string; internal_overrides: OfferProfile['internal_overrides']; expected_version: number }) => requestJson<WorkspaceVertical>(`${base(clientId)}/verticals/${encodeURIComponent(verticalId)}`, json(data, 'PUT'));

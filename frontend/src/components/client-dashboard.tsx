@@ -5,7 +5,7 @@ import { PasswordInput } from '@/components/ui/password-input';
 import { CreativeDownloadButton } from './creative-download';
 import { LandingPageEvidence } from './landing-page-evidence';
 import { CreativeTextPanel } from './creative-text';
-import { listWorkspaceVerticals } from '@/lib/workspace-api';
+import { listWorkspaceVerticals, supportsOfferManagement } from '@/lib/workspace-api';
 import { localStore, sessionStore } from '@/lib/browser-storage';
 import { BillingGate } from './billing-panel';
 import { appPathname, isDemo } from '@/lib/demo';
@@ -23,7 +23,7 @@ import {
 } from 'react';
 import { Menu } from '@base-ui/react/menu';
 import { Popover } from '@base-ui/react/popover';
-import { Users, Link2, CreditCard } from 'lucide-react';
+import { Users, Link2, CreditCard, Tags } from 'lucide-react';
 import { WorkspaceProvider, useWorkspace } from './workspace-context';
 import { ReviewVerification, VerificationBadge } from './automatic-approvals';
 import { useWorkspaceActivity } from './activity-log';
@@ -245,6 +245,8 @@ export function ClientPortalGate({ children }: { children: ReactNode }) {
       document.title = 'Guidelines · AdChecked';
     } else if (pathname === '/client/settings') {
       document.title = 'Settings · AdChecked';
+    } else if (pathname === '/client/offers') {
+      document.title = 'Offers · AdChecked';
     } else if (pathname === '/client/publishers') {
       document.title = 'Publishers · AdChecked';
     } else if (pathname === '/client/shares') {
@@ -252,7 +254,7 @@ export function ClientPortalGate({ children }: { children: ReactNode }) {
     } else if (pathname === '/client/plan') {
       document.title = 'Plan & usage · AdChecked';
     } else if (pathname.startsWith('/client/verticals/')) {
-      document.title = 'Vertical performance · AdChecked';
+      document.title = 'Offer performance · AdChecked';
     } else {
       document.title = 'Overview · AdChecked';
     }
@@ -1143,6 +1145,11 @@ export function ClientPortalFrame({ children, workspaceName }: {
                       <span>Review queue</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
+                  {canManageGuidelines && supportsOfferManagement(clientId) && <SidebarMenuItem>
+                    <SidebarMenuButton aria-current={pathname === '/client/offers' ? 'page' : undefined} isActive={pathname === '/client/offers'} tooltip="Offers" onClick={() => void navigate({ to: '/client/offers' })}>
+                      <Tags /><span>Offers</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>}
                   {session.role !== 'publisher' ? (
                     <SidebarMenuItem>
                       <SidebarMenuButton aria-current={pathname === '/client/publishers' ? 'page' : undefined} isActive={pathname === '/client/publishers'} tooltip="Publishers" onClick={() => void navigate({ to: '/client/publishers' })}>

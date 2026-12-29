@@ -64,6 +64,7 @@ class AppliedPolicyOverride(BaseModel):
     rationale: str = ''
 
 class OfferVerticalPolicy(BaseModel):
+    category_id: str | None = None
     offer_name: str | None = None
     vertical_id: str
     name: str
@@ -84,6 +85,7 @@ class OfferProfile(BaseModel):
     version: int = Field(default=1, ge=1)
     created_at: int | None = None
     updated_at: int | None = None
+    review_category: str | None = None
     # Present only on review snapshots, never on the editable shared profile.
     vertical_policies: list[OfferVerticalPolicy] | None = None
     vertical_policy_version: int | None = None

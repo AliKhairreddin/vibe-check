@@ -35,7 +35,7 @@ const endpoints: Array<{
   title: string;
 }> = [
   {
-    description: 'Send offer_name and 1–300 creatives with asset_id, creative_name, and media_url. The batch is saved before downloading begins.',
+    description: 'Send offer_name and 1–300 creatives with asset_id, creative_name, and media_url. For a self-service offer, copy its API offer ID from Offers and send it as offer_name. Existing advertiser IDs keep their default routing. The batch is saved before downloading begins.',
     method: 'POST',
     path: '/jobs',
     scope: 'reviews:create',

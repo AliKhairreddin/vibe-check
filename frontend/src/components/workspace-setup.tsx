@@ -12,7 +12,7 @@ import { Label } from './ui/label';
 import { Textarea } from './ui/textarea';
 import { Switch } from './ui/switch';
 import { Badge } from './ui/badge';
-import { getWorkspaceGuidelines, saveWorkspaceGuidelines, importWorkspaceGuidelines, organizeWorkspaceGuidelines, type GuidelineImport, type OrganizedGuidelines, listWorkspaceVerticals, saveWorkspaceVertical, type WorkspaceVertical } from '@/lib/workspace-api';
+import { supportsOfferManagement, getWorkspaceGuidelines, saveWorkspaceGuidelines, importWorkspaceGuidelines, organizeWorkspaceGuidelines, type GuidelineImport, type OrganizedGuidelines, listWorkspaceVerticals, saveWorkspaceVertical, type WorkspaceVertical } from '@/lib/workspace-api';
 import { isDemo } from '@/lib/demo';
 import { requestJson } from '@/lib/api';
 import type { OfferOverride, OfferProfile } from '@/lib/api';
@@ -58,6 +58,7 @@ function PolicyForm({ clientId, initial, vertical, onDirtyChange }: { clientId: 
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty, imported]);
   function adopt(profile: OfferProfile) {
+    void cache.invalidateQueries({queryKey:['workspace-offers',clientId]});
     setSaved(profile); setGuidelines(profile.official_guidelines); setRules(profile.internal_overrides); setEnabled(profile.enabled);
     if (!vertical) cache.setQueryData(['workspace-guidelines', clientId], profile);
     else void cache.invalidateQueries({ queryKey: ['workspace-verticals', clientId] });
@@ -217,13 +218,16 @@ export function WorkspaceSetupPage() {
   const [picked, setPicked] = useState('');
   const verticals = useQuery({ queryKey: ['workspace-verticals', clientId], queryFn: () => listWorkspaceVerticals(clientId), enabled: allowed });
   const query = useQuery({ queryKey: ['workspace-guidelines', clientId], queryFn: () => getWorkspaceGuidelines(clientId), enabled: allowed, staleTime: 30_000 });
-  const mapped = verticals.data?.some(row => row.offerName);
-  const offers = verticals.data?.filter(row => row.offerName || row.enabled) ?? [];
+  const mapped = verticals.data?.some(row => row.offerName && !row.categoryId);
+  const offers = verticals.data?.filter(row => !row.categoryId && (row.offerName || row.enabled)) ?? [];
+  const managedOnly = verticals.data?.some(row => row.categoryId) && !offers.length;
   const baseName = clientId === 'acp' ? offers.find(row => row.verticalId === 'auto-insurance')?.offerName : undefined;
   const selectedName = selectedVertical?.offerName ?? selectedVertical?.name ?? baseName ?? 'Shared guidelines';
   return <ClientPortalFrame workspaceName={portal?.display_name}><div className="mx-auto grid w-full max-w-3xl gap-6">
     <section className="grid gap-2"><p className="text-sm font-medium text-muted-foreground">{portal?.display_name}</p><h1 className="text-3xl font-semibold tracking-tight">Guidelines</h1><p className="max-w-2xl text-sm leading-6 text-muted-foreground">Set the policy your publishers’ creatives are reviewed against. Only your advertiser workspace can manage these guidelines.</p></section>
     {!allowed ? <p>Only advertisers can manage review guidelines.</p> : query.error ? <div role="alert" className="grid justify-items-start gap-3"><p>{query.error.message}</p><Button variant="outline" onClick={() => void query.refetch()}>Retry</Button></div> : !query.data ? <p role="status">Loading your guidelines…</p> : <>
+      {supportsOfferManagement(clientId) && <Link to="/client/offers" className={buttonVariants({variant:'outline',className:'w-fit'})}><Plus/> Manage offers and reusable guidelines</Link>}
+      {managedOnly ? <p className="text-sm text-muted-foreground">Open an offer to preview its current guidelines, reuse a saved version or create a new set.</p> : <>
       {mapped ? <Card>
         <CardHeader><CardTitle>Offer guidelines</CardTitle><CardDescription>Select the offer you want to edit. Publishers receive the saved rules automatically.</CardDescription></CardHeader>
         <CardContent className="flex flex-wrap gap-2">
@@ -238,8 +242,8 @@ export function WorkspaceSetupPage() {
         </CardContent>
       </Card> : (<Card><CardHeader><CardTitle>Publisher verticals</CardTitle><CardDescription>Activate the categories your publishers can submit. Each upload must specify one active vertical.</CardDescription></CardHeader><CardContent className="grid gap-4">
         {verticals.error ? <p role="alert" className="text-sm text-destructive">{verticals.error.message}</p> : !verticals.data ? <p>Loading verticals…</p> : <>
-          <div className="flex flex-wrap gap-2">{verticals.data.filter(row => row.enabled).map(row => <Button key={row.verticalId} type="button" variant="outline" size="sm" onClick={() => chooseVertical(row)}>{row.name}<Badge variant="secondary">Active</Badge></Button>)}{!verticals.data.some(row => row.enabled) ? <p className="text-sm text-muted-foreground">No active verticals yet. Configure one below before publishers upload.</p> : null}</div>
-          <div className="grid gap-2"><Label htmlFor="vertical-search">Find a vertical</Label><Input id="vertical-search" value={search} onChange={event => { setSearch(event.target.value); setPicked(''); }} placeholder="Search insurance, solar, finance…" /><Select aria-label="Available verticals" value={picked} onValueChange={setPicked} options={[{ value: '', label: 'Choose a vertical to configure' }, ...verticals.data.filter(row => `${row.name} ${row.group}`.toLowerCase().includes(search.toLowerCase())).map(row => ({ value: row.verticalId, label: `${row.group} · ${row.name}${row.enabled ? ' · Active' : ''}` }))]} /><Button className="w-fit" type="button" variant="outline" disabled={!picked} onClick={() => chooseVertical(verticals.data.find(row => row.verticalId === picked) ?? null)}>Configure vertical</Button></div>
+          <div className="flex flex-wrap gap-2">{verticals.data.filter(row => row.enabled && !row.categoryId).map(row => <Button key={row.verticalId} type="button" variant="outline" size="sm" onClick={() => chooseVertical(row)}>{row.name}<Badge variant="secondary">Active</Badge></Button>)}{!verticals.data.some(row => row.enabled) ? <p className="text-sm text-muted-foreground">No active verticals yet. Configure one below before publishers upload.</p> : null}</div>
+          <div className="grid gap-2"><Label htmlFor="vertical-search">Find a vertical</Label><Input id="vertical-search" value={search} onChange={event => { setSearch(event.target.value); setPicked(''); }} placeholder="Search insurance, solar, finance…" /><Select aria-label="Available verticals" value={picked} onValueChange={setPicked} options={[{ value: '', label: 'Choose a vertical to configure' }, ...verticals.data.filter(row => !row.categoryId && `${row.name} ${row.group}`.toLowerCase().includes(search.toLowerCase())).map(row => ({ value: row.verticalId, label: `${row.group} · ${row.name}${row.enabled ? ' · Active' : ''}` }))]} /><Button className="w-fit" type="button" variant="outline" disabled={!picked} onClick={() => chooseVertical(verticals.data.find(row => row.verticalId === picked) ?? null)}>Configure vertical</Button></div>
           <div className="grid gap-2 border-t pt-4"><Label htmlFor="custom-vertical">Missing a vertical? Add your own</Label><div className="flex flex-wrap gap-2"><Input id="custom-vertical" className="min-w-0 flex-1" value={customName} maxLength={100} onChange={event => setCustomName(event.target.value)} placeholder="Vertical name" /><Button type="button" variant="outline" disabled={customName.trim().length < 2} onClick={() => { const name = customName.trim(); chooseVertical({ verticalId: `custom-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'vertical'}-${crypto.randomUUID().slice(0, 8)}`, name, enabled: false, includeDefault: false, officialGuidelines: '', internalOverrides: [], version: 0, updatedAt: 0, group: 'Custom' }); setCustomName(''); }}>Add custom vertical</Button></div></div>
         </>}
       </CardContent></Card>)}
@@ -248,6 +252,7 @@ export function WorkspaceSetupPage() {
         <CardContent><PolicyForm key={clientId + ':' + (selectedVertical?.verticalId ?? 'default')}
           clientId={clientId} initial={selectedVertical ? verticalProfile(selectedVertical) : query.data}
           vertical={selectedVertical ?? undefined} onDirtyChange={setEditingDirty} /></CardContent></Card>
+      </>}
       <div className="flex flex-wrap gap-3"><Link to="/client/publishers" className={buttonVariants({ variant: 'outline' })}>Manage publishers</Link>{portal?.billing_required ? <Link to="/client/plan" className={buttonVariants({ variant: 'ghost' })}>Plan &amp; usage</Link> : null}</div>
     </>}
   </div></ClientPortalFrame>;

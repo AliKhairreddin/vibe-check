@@ -14,6 +14,10 @@ def call(function, args, mutation=False):
     try:
         return storage._convex_call('mutation' if mutation else 'query', f'verticals:{function}', args)
     except Exception as exc:
+        if str(exc) == 'Offer unavailable':
+            raise HTTPException(409, 'This offer is unavailable for this account. Choose another offer.') from None
+        if str(exc) == 'Manage this offer in Offers':
+            raise HTTPException(409, 'Use Offers to assign or replace guidelines for this offer.') from None
         if str(exc).startswith('Home Coverage Pro requires'):
             raise HTTPException(409, str(exc)) from None
         for public in ['Vertical changed since you opened it. Reload before saving.', 'A workspace supports up to 120 saved verticals.',
@@ -45,14 +49,15 @@ class VerticalInput(BaseModel):
 def review_snapshot(context, vertical):
     if not vertical:
         raise HTTPException(400, 'Choose the offer for these creatives.')
-    result = call('reviewPolicy', {**{k: context[k] for k in ('clientId', 'offerId')}, 'verticalId': vertical})
+    result = call('reviewPolicy', {**{k: context[k] for k in ('clientId', 'offerId')}, 'verticalId': vertical,
+        **({'publisherId': context['publisherId']} if context.get('publisherId') else {})})
     selected, base = result.get('policy'), result.get('base')
     if not selected or not selected['enabled']:
         raise HTTPException(409, 'This offer is paused. Choose another offer or contact your advertiser.')
     if not base:
         raise HTTPException(409, 'The advertiser has not configured guidelines yet.')
     rules = [{'override_id': r['overrideId'], **{k: v for k, v in r.items() if k != 'overrideId'}} for r in selected['internalOverrides']]
-    policy = OfferVerticalPolicy(vertical_id=vertical, name=selected['name'], enabled=selected['enabled'],
+    policy = OfferVerticalPolicy(vertical_id=vertical, category_id=selected.get('categoryId'), name=selected['name'], enabled=selected['enabled'],
         include_default=selected['includeDefault'], official_guidelines=selected['officialGuidelines'],
         internal_overrides=rules, version=selected['version'])
     profile = compose_policy(OfferProfile.model_validate(base), policy)
@@ -70,7 +75,10 @@ def register(app):
         if client_id not in session['portal_ids']:
             raise HTTPException(404, 'Workspace not found.')
         client_portal(client_id)
-        return call('list', {'clientId': client_id, 'publisher': session['role'] == 'publisher', 'portal': True})
+        publisher = session['role'] == 'publisher'
+        publisher_id = session.get('publisher_ids', {}).get(client_id, session.get('publisher_id'))
+        return call('list', {'clientId': client_id, 'publisher': publisher, 'portal': True,
+                             **({'publisherId': publisher_id} if publisher and publisher_id else {})})
 
     @app.put('/api/client/{client_id}/verticals/{vertical_id}')
     def save_vertical(client_id: str, vertical_id: str, payload: VerticalInput, request: Request):

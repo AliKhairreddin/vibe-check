@@ -725,3 +725,23 @@ test('a shared provider cooldown protects untouched jobs and concurrent response
   assert.equal((await invoke(approval.claim, ctx, { token: 'third' })).jobId, 'waiting');
   assert.equal(tables.clientReviewDecisions, undefined);
 });
+
+test('automatic approval uses the selected offer policy and respects an explicit manual override',async()=>{
+  const f=fixture();
+  const {ctx,add,releaseArgs,tables}=f;
+  const offerId='kissterra';
+  const id='custom-offer-'+'a'.repeat(32);
+  await ctx.db.insert('offerProfiles',{offerId,enabled:true,officialGuidelines:'Default',version:3,internalOverrides:[]});
+  await ctx.db.insert('workspaceOffers',{offerId:id,clientId:offerId,categoryId:'auto-insurance',approvalMode:'manual',revision:1});
+  await ctx.db.insert('advertiserVerticals',{clientId:offerId,verticalId:id,categoryId:'auto-insurance',enabled:true,
+    includeDefault:false,officialGuidelines:'Independent rules',version:1,internalOverrides:[]});
+  for(const jobId of ['creative','second']){
+    if(jobId==='second')tables.workspaceOffers[0].approvalMode='automatic';
+    await ctx.db.insert('learningEvidence',{offerId,jobId,guidelineVersion:3,evidence:{media_type:'copy_only'}});
+    await add(jobId,{hasCreative:false,vertical:id});
+    await invoke(release,ctx,{...releaseArgs,jobIds:[jobId],offerIds:[offerId]});
+  }
+  assert.deepEqual(tables.approvalChecks.map(c=>c.jobId),['second']);
+  const claimed=await invoke(approval.claim,ctx,{token:'check'});
+  assert.equal(claimed.policy.officialGuidelines,'Independent rules');
+});

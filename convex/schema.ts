@@ -90,14 +90,23 @@ export default defineSchema({
     .index('by_client_id_and_created_at', ['clientId', 'createdAt'])
     .index('by_client_id_and_counts_toward_usage_and_created_at', ['clientId', 'countsTowardUsage', 'createdAt'])
     .index('by_publisher_id', ['publisherId']),
+  // New offer IDs also key existing policy revisions, review history and approval checks.
+  workspaceGuidelines: defineTable({
+    clientId:v.string(),categoryId:v.string(),guidelineId:v.string(),revision:v.number(),name:v.string(),
+  }).index('by_client',['clientId']),
+  workspaceOffers: defineTable({
+    offerId: v.string(), clientId: v.string(), categoryId: v.string(), archived: v.boolean(),
+    publisherIds: v.optional(v.array(v.string())), approvalMode: v.optional(mode),
+    revision: v.number(),
+  }).index('by_offer', ['offerId']).index('by_client', ['clientId']),
   advertiserVerticals: defineTable({
-    clientId: v.string(), verticalId: v.string(), name: v.string(), enabled: v.boolean(),
+    clientId: v.string(), verticalId: v.string(), categoryId: v.optional(v.string()), name: v.string(), enabled: v.boolean(),
     includeDefault: v.boolean(), officialGuidelines: v.string(),
     internalOverrides: v.array(v.object({ overrideId: v.string(), title: v.string(), guidance: v.string(), rationale: v.string(), enabled: v.boolean() })),
     version: v.number(), updatedAt: v.number(),
-  }).index('by_client_id', ['clientId']).index('by_client_and_vertical', ['clientId', 'verticalId']),
+  }).index('by_client_category', ['clientId','categoryId']).index('by_client_id', ['clientId']).index('by_client_and_vertical', ['clientId', 'verticalId']),
   advertiserVerticalRevisions: defineTable({
-    clientId: v.string(), verticalId: v.string(), name: v.string(), enabled: v.boolean(),
+    clientId: v.string(), verticalId: v.string(), categoryId: v.optional(v.string()), name: v.string(), enabled: v.boolean(),
     includeDefault: v.boolean(), officialGuidelines: v.string(),
     internalOverrides: v.array(v.object({ overrideId: v.string(), title: v.string(), guidance: v.string(), rationale: v.string(), enabled: v.boolean() })),
     version: v.number(), updatedAt: v.number(),
@@ -633,6 +642,7 @@ export default defineSchema({
     batchId: v.optional(v.string()),
     batchPosition: v.optional(v.number()),
     requestedOfferId: v.optional(v.string()),
+    routeId: v.optional(v.string()),
     offerName: v.optional(v.string()),
     executionStatus: v.optional(v.union(
       v.literal("queued"), v.literal("processing"), v.literal("completed"), v.literal("failed")
@@ -669,6 +679,7 @@ export default defineSchema({
     .index("by_job_id", ["jobId"])
     .index("by_batch_id_and_batch_position", ["batchId", "batchPosition"])
     .index("by_partner_id_and_external_id", ["partnerId", "externalId"])
+    .index("by_partner_asset_route", ["partnerId", "externalId", "routeId", "requestedOfferId"])
     .index("by_partner_id_and_external_id_and_requested_offer_id", ["partnerId", "externalId", "requestedOfferId"])
     .index("by_queue_managed_and_status_and_available_at", ["queueManaged", "status", "availableAt"])
     .index("by_partner_id_and_created_at", ["partnerId", "createdAt"])

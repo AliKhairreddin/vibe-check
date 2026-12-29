@@ -18,6 +18,10 @@ def compose_policy(base: OfferProfile, selected: OfferVerticalPolicy) -> OfferPr
         return base.model_copy(update={'vertical_policies': None}, deep=True)
     text = '\n\n'.join(([base.official_guidelines] if selected.include_default else []) +
                        ([f'Vertical guidelines: {selected.name}\n{specific}'] if specific else []))
+    # Self-service offers carry the complete effective guideline revision, including
+    # any shared rules selected when publishing it. Do not append them a second time.
+    if selected.category_id:
+        text = specific
     if not text or len(text) > 200_000:
         raise HTTPException(409, 'The combined policy is empty or too long. Ask your advertiser to adjust the guidelines.')
     rules = [r.model_copy(deep=True) for r in base.internal_overrides] if selected.include_default else []
@@ -31,7 +35,7 @@ def compose_policy(base: OfferProfile, selected: OfferVerticalPolicy) -> OfferPr
     return base.model_copy(update={
         'official_guidelines': text, 'internal_overrides': rules, 'enabled': True, 'is_default': False,
         'vertical_policies': None, 'vertical_policy_version': selected.version,
-        'vertical_policy_name': selected.name, 'vertical_uses_default': selected.include_default,
+        'review_category': selected.category_id, 'vertical_policy_name': selected.name, 'vertical_uses_default': selected.include_default,
     }, deep=True)
 
 

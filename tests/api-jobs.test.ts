@@ -251,3 +251,16 @@ test('generic recovery cannot take ownership of durable batch jobs', async () =>
   });
   assert.ok(tables.reviews.every(r => r.status === 'queued'));
 });
+
+test('an API offer key keeps same-advertiser asset lookups separate', async () => {
+  const { ctx, tables, args } = fixture();
+  const routeId = 'custom-offer-' + '1'.repeat(32);
+  const input = args(1);
+  await invoke(submit, ctx, {...input, routeId});
+  const request = {partnerId:'p', assetId:input.creatives[0].assetId};
+  assert.equal(tables.apiReviewLinks[0].routeId, routeId);
+  assert.equal(tables.reviews[0].vertical, routeId);
+  assert.ok(await invoke(getAsset, ctx, {...request,offerId:routeId}));
+  assert.equal(await invoke(getAsset, ctx, {...request,offerId:'acp'}), null);
+  assert.equal(await invoke(getAsset, ctx, {...request,offerId:'custom-offer-'+'2'.repeat(32)}), null);
+});

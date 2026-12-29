@@ -594,6 +594,7 @@ export const authenticate = mutation({
 export const claimReview = mutation({
   args: {
     requestedOfferId: v.optional(v.string()),
+    routeId: v.optional(v.string()),
     offerName: v.optional(v.string()),
     apiKeyId: v.string(),
     creativeName: v.optional(v.string()),
@@ -631,7 +632,7 @@ export const claimReview = mutation({
         )
         .unique();
       if (duplicate) {
-        if (duplicate.requestedOfferId !== args.requestedOfferId) throw new Error("Idempotency-Key was already used for a different offer");
+        if (duplicate.requestedOfferId !== args.requestedOfferId || duplicate.routeId !== args.routeId) throw new Error("Idempotency-Key was already used for a different offer");
         return { created: false, review_id: duplicate.jobId };
       }
     }
@@ -665,6 +666,7 @@ export const claimReview = mutation({
     if (existingJob) throw new Error("Review ID already exists");
     await ctx.db.insert("apiReviewLinks", {
       requestedOfferId: args.requestedOfferId,
+      routeId: args.routeId,
       offerName: args.offerName,
       apiKeyId: key.keyId,
       createdAt: now,

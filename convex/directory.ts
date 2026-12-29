@@ -1,4 +1,4 @@
-import { destinations, latest, routes } from './offerRoutes.ts';
+import { destinations, latest, routeById } from './offerRoutes.ts';
 import { ConvexError, getConvexSize, v } from 'convex/values';
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server.js';
 import { directoryEntry, directoryPolicy, type Directory, type DirectoryPolicy, type Entry, type Guideline } from '../shared/directory.ts';
@@ -146,7 +146,7 @@ function field(value: string, limit: number, required = false) {
   return clean;
 }
 
-function validate(entry: Entry, records: Directory['entries']): Entry {
+export function validate(entry: Entry, records: Directory['entries']): Entry {
   const kinds = new Map(records.map(({entry}) => [entry.id, entry.kind]));
   if (entry.kind === 'organization') {
     const categories = entry.categoryRules ?? [];
@@ -224,7 +224,7 @@ export const guideline = query({
   },
 });
 
-async function writeVersion(ctx: MutationCtx, entry: Guideline, revision: number, policy: DirectoryPolicy) {
+export async function writeVersion(ctx: MutationCtx, entry: Guideline, revision: number, policy: DirectoryPolicy) {
   const { officialGuidelines, internalOverrides: rules } = policy;
   if (!officialGuidelines.trim() || officialGuidelines.length > 200000 || rules.length > 200 ||
     new Set(rules.map(r => r.overrideId)).size !== rules.length || rules.some(r =>
@@ -265,7 +265,7 @@ export const save = mutation({
         current.entry.generalGuidelineId) throw new ConvexError('Directory record changed');
     const entry = validate(input, data.entries);
     if (entry.kind === 'offer' && await latest(ctx,entry.id)) {
-      const route = routes.find(r => r.id === entry.id);
+      const route = await routeById(ctx,entry.id);
       if (entry.vertical !== route?.vertical || entry.organizationId !== route.organizationId)
         throw new ConvexError('Connected offer');
       if (data.entries.some(r => r.entry.kind === 'offer' && r.entry.id !== entry.id &&

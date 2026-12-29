@@ -4,7 +4,7 @@ import { BillingPanel } from './billing-panel';
 import { isDemo } from '@/lib/demo';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/select';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { CheckCircle2, Copy, FileText, Globe, Heading, LoaderCircle, Plus, Upload, Users } from 'lucide-react';
@@ -71,7 +71,14 @@ export function PublisherUploadsPage() {
   const [selection, setSelection] = useState({clientId, id: ''});
   const verticals = useQuery({ queryKey: ['publisher-verticals', clientId], queryFn: () => listPublisherVerticals(clientId), enabled: session.role === 'publisher', refetchInterval: 30_000 });
   const offers = verticals.data?.filter(row => row.enabled !== false);
-  const vertical = offers?.length === 1 ? offers[0].verticalId : selection.clientId === clientId ? selection.id : '';
+  const previous = selection.clientId === clientId ? selection.id : '';
+  const stale = Boolean(previous && offers && !offers.some(row => row.verticalId === previous));
+  const only = offers?.length === 1 ? offers[0].verticalId : '';
+  // Remember an automatic selection as well. A refresh must never silently redirect a draft.
+  useEffect(() => {
+    if (only && !previous) setSelection({clientId, id: only});
+  }, [clientId, only, previous]);
+  const vertical = stale ? '' : previous || only;
   const [error, setError] = useState('');
   const query = useQuery({ queryKey: ['submissions', clientId], queryFn: () => listSubmissions(clientId), enabled: session.role === 'publisher', refetchInterval: 5000 });
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -166,11 +173,14 @@ export function PublisherUploadsPage() {
               ))}
             </div>
             <div className="grid min-w-0 gap-2">
-              {offers?.length === 1 ? <p className="text-sm">Offer · <strong>{offers[0].name}</strong></p> : <>
+              {stale && <p role="alert" className="text-sm text-destructive">The selected offer is no longer available. Choose another offer before submitting.</p>}
+              {offers?.length === 1 && !stale ? <p className="text-sm">Offer · <strong>{offers[0].name}</strong></p> : <>
                 <Label htmlFor="publisher-offer">Offer</Label>
                 <Select id="publisher-offer" className="h-10" value={vertical}
-                  onValueChange={id => setSelection({clientId,id})} required disabled={busy || !offers?.length}
-                  options={[{ value: '', label: 'Choose an offer' }, ...(offers ?? []).map(row => ({ value: row.verticalId, label: row.name }))]} />
+                  onValueChange={id => {
+                    if (id && offers?.some(row => row.verticalId === id)) setSelection({clientId, id});
+                  }} required disabled={busy || !offers?.length}
+                  options={[{ value: '', label: 'Choose an offer', disabled: true }, ...(offers ?? []).map(row => ({ value: row.verticalId, label: row.name }))]} />
               </>}
               {verticals.error ? <p role="alert" className="text-sm text-destructive">Offers unavailable. {verticals.error.message}</p>
                 : !offers ? <p className="text-sm">Loading offers…</p>

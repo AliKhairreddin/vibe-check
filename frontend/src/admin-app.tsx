@@ -584,7 +584,7 @@ function ReviewWorkspace() {
     if (!routes.length) return offer.enabled && offer.configured ? [{...offer, id: offer.offer_id,
       verticalId: 'auto-insurance' as ReviewVertical, company: ''}] : [];
     return routes.map(r => ({...offer, id:r.id, verticalId:r.verticalId, display_name:r.name,
-      company:r.company, enabled:offer.enabled && r.enabled}));
+      company:r.company, configured:r.categoryId ? true : offer.configured, enabled:r.categoryId ? r.enabled : offer.enabled && r.enabled}));
   });
   const eligibleOffers = choices.filter(o => o.enabled && o.configured);
   const selectedOffers = eligibleOffers.filter(o => selectedOfferIds === null

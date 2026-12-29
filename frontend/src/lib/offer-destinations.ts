@@ -3,7 +3,7 @@ import { requestJson, type ReviewVertical } from './api';
 import { isDemo } from './demo';
 
 export type Destination = {
-  id:string; name:string; company:string; clientId:string; verticalId:ReviewVertical; enabled:boolean;
+  categoryId?:string; id:string; name:string; company:string; clientId:string; verticalId:ReviewVertical; enabled:boolean;
 };
 
 export function useReviewDestinations() {

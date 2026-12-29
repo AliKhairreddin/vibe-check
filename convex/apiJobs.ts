@@ -1,3 +1,4 @@
+import { isOfferKey } from './offerRoutes.ts';
 import { MAX_BATCH_ITEMS } from "../shared/reviewLimits.ts";
 import { v } from "convex/values";
 import { mutation, query, type QueryCtx } from "./_generated/server.js";
@@ -33,7 +34,7 @@ export const submit = mutation({
   args: {
     secret: v.string(), partnerId: v.string(), apiKeyId: v.string(), batchId: v.string(),
     idempotencyKey: v.optional(v.string()), requestHash: v.string(),
-    offerId: v.string(), offerName: v.string(), requestMeta: v.string(), maxBytes: v.number(),
+    offerId: v.string(), offerName: v.string(), routeId: v.optional(v.string()), requestMeta: v.string(), maxBytes: v.number(),
     creatives: v.array(v.object({ jobId: v.string(), assetId: v.string(), creativeName: v.string(), mediaUrl: v.string() })),
   },
   returns: v.any(),
@@ -91,7 +92,7 @@ export const submit = mutation({
         apiKeyId: key.keyId, partnerId: args.partnerId, batchId: args.batchId, batchPosition: position,
         jobId: creative.jobId, externalId: creative.assetId, creativeName: creative.creativeName,
         fileName: creative.creativeName, mediaKind: "remote", mediaUrl: creative.mediaUrl,
-        requestedOfferId: args.offerId, offerName: args.offerName, status: "active", executionStatus: "queued",
+        requestedOfferId: args.offerId, routeId:args.routeId, offerName: args.offerName, status: "active", executionStatus: "queued",
         queueManaged: true, availableAt: now, attempts: 0, progress: 0, reportReady: false,
         message: "Queued for processing", createdAt: now, updatedAt: now,
       });
@@ -99,7 +100,7 @@ export const submit = mutation({
         historySource: `api:${args.partnerId}`, historySourceKind: "api",
         releasedOfferIds: [],
         jobId: creative.jobId, apiBatchId: args.batchId, fileName: creative.creativeName,
-        offerIds: [args.offerId], primaryOfferId: args.offerId, hasCreative: true, hasAdCopy: false,
+        offerIds: [args.offerId], vertical:args.routeId, primaryOfferId: args.offerId, hasCreative: true, hasAdCopy: false,
         status: "queued", progress: 0, message: "Queued for processing", reportReady: false, createdAt: now, updatedAt: now,
       });
     }
@@ -122,10 +123,13 @@ export const getBatch = query({
 async function findAsset(ctx: QueryCtx, partnerId: string, assetId: string, offerId?: string, reviewId?: string) {
   if (reviewId) {
     const link = await ctx.db.query("apiReviewLinks").withIndex("by_job_id", q => q.eq("jobId", reviewId)).unique();
-    return link?.partnerId === partnerId && link.externalId === assetId && (!offerId || link.requestedOfferId === offerId) ? link : null;
+    return link?.partnerId === partnerId && link.externalId === assetId && (!offerId || (link.routeId ?? link.requestedOfferId) === offerId) ? link : null;
   }
   const links = offerId ? await ctx.db.query("apiReviewLinks")
-    .withIndex("by_partner_id_and_external_id_and_requested_offer_id", q => q.eq("partnerId", partnerId).eq("externalId", assetId).eq("requestedOfferId", offerId)).order("desc").take(1)
+    .withIndex("by_partner_asset_route", q => {
+      const match=q.eq("partnerId",partnerId).eq("externalId",assetId);
+      return isOfferKey(offerId) ? match.eq("routeId",offerId) : match.eq("routeId",undefined).eq("requestedOfferId",offerId);
+    }).order("desc").take(1)
     : await ctx.db.query("apiReviewLinks")
       .withIndex("by_partner_id_and_external_id", q => q.eq("partnerId", partnerId).eq("externalId", assetId)).order("desc").take(1);
   return links[0] ?? null;

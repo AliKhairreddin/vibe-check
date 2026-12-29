@@ -1,0 +1,236 @@
+import { test, expect, type Page } from '@playwright/test';
+
+const key = 'custom-offer-' + 'a'.repeat(32);
+const guidelines = [
+  { name: 'QuoteScan guidelines', id: 'rules-auto', revision: 3, categoryId: 'auto-insurance' },
+  { name: 'Kissterra Home guidelines', id: 'rules-home', revision: 1, categoryId: 'home-insurance' },
+];
+const clients = [{ client_id: 'kissterra', display_name: 'Kissterra' }];
+const productNames = ['QuoteScan', 'Kissterra Home'];
+const verticals = guidelines.map((g, i) => ({
+  verticalId: g.categoryId,
+  name: i ? 'Home Insurance' : 'Auto Insurance',
+  enabled: true,
+  offerName: productNames[i],
+}));
+const published = guidelines.map((g, i) => ({
+  id: i ? 'home:kissterra' : 'offer:kissterra',
+  name: productNames[i],
+  version: 'initial',
+  website: '',
+  categoryId: g.categoryId,
+  category: verticals[i].name,
+  status: 'active',
+  approval: 'inherit',
+  managed: false,
+  guideline: g.name,
+  guidelineId: g.id,
+  guidelineRevision: g.revision,
+}));
+const added = { ...published[0], managed: true, id: key, name: 'DriveWise', publisherIds: ['media'] };
+async function setup(page: Page, publisher = false) {
+  let created = publisher;
+  await page.route('**/api/client/session', (r) =>
+    r.fulfill({
+      json: {
+        role: publisher ? 'publisher' : 'client',
+        username: 'fixture',
+        publisher_name: 'Example Media',
+        portals: clients,
+      },
+    }),
+  );
+  await page.route('**/api/client/kissterra/activity', (r) => r.fulfill({ json: {} }));
+  await page.route('**/api/client/kissterra/publishers', (r) => r.fulfill({ json: [] }));
+  await page.route('**/api/client/kissterra/submissions', (r) => r.fulfill({ json: [] }));
+  await page.route('**/api/client/kissterra/verticals', (r) => {
+    const data = [
+      ...verticals,
+      ...(created
+        ? [{ ...verticals[0], verticalId: key, categoryId: 'auto-insurance', offerName: added.name }]
+        : []),
+    ];
+    return r.fulfill({
+      json: publisher ? data.map((row) => ({ name: row.offerName, verticalId: row.verticalId })) : data,
+    });
+  });
+  await page.route('**/api/client/kissterra/offers/guideline?*', (r) =>
+    r.fulfill({ json: { officialGuidelines: 'Only use verifiable quotes.', internalOverrides: [] } }),
+  );
+  const submissions: Record<string, unknown>[] = [];
+  await page.route('**/api/client/kissterra/offers', (r) => {
+    if (r.request().method() === 'POST') {
+      submissions.push(r.request().postDataJSON());
+      created = true;
+      return r.fulfill({ json: added });
+    }
+    return r.fulfill({
+      json: {
+        offers: [...published, ...(created ? [added] : [])],
+        guidelines,
+        publishers: [
+          { id: 'media', name: 'Example Media' },
+          { id: 'dn', name: 'Digital Nudge' },
+        ],
+      },
+    });
+  });
+  return submissions;
+}
+async function capture(page: Page, name: string) {
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(page.viewportSize()!.width);
+  if (process.env.OFFERS_PREVIEW) {
+    await page.waitForTimeout(320);
+    await page.screenshot({ path: 'output/playwright/phase4-' + name + '.png', animations: 'disabled' });
+  }
+}
+for (const mode of ['desktop', 'collapsed', 'mobile']) {
+  test('advertiser adds an Auto offer with existing rules · ' + mode, async ({ page }) => {
+    await page.setViewportSize(mode === 'mobile' ? { width: 390, height: 844 } : { width: 1920, height: 1080 });
+    const submissions = await setup(page);
+    await page.goto('/client/offers?surface=client');
+    if (mode === 'collapsed') await page.getByRole('button', { name: 'Collapse navigation' }).click();
+    await expect(page.getByRole('heading', { name: 'Offers' })).toBeVisible();
+    await page.getByRole('button', { name: 'New offer' }).click();
+    await page.getByLabel('Offer name', { exact: true }).fill('DriveWise');
+    await page.getByLabel('Offer URL (optional)').fill('https://example.com/drivewise');
+    await page.locator('#offer-category').click();
+    await page.getByRole('option', { name: 'Auto Insurance', exact: true }).click();
+    await page.locator('#offer-guideline').click();
+    await expect(page.getByRole('option', { name: /Kissterra Home/ })).toHaveCount(0);
+    await capture(page, mode + '-choose');
+    await page.getByRole('option', { name: /QuoteScan guidelines/ }).click();
+    await expect(page.getByText('Preview guidelines')).toBeVisible();
+    await page.locator('#offer-access').click();
+    await page.getByRole('option', { name: 'Selected publishers' }).click();
+    await page.getByRole('checkbox', { name: 'Example Media' }).check();
+    await capture(page, mode + '-form');
+    await page.getByRole('button', { name: 'Create offer' }).click();
+    await expect(page.getByText(/DriveWise saved/)).toBeVisible();
+    expect(submissions).toEqual([
+      {
+        name: 'DriveWise',
+        website: 'https://example.com/drivewise',
+        categoryId: 'auto-insurance',
+        selection: { id: 'rules-auto', revision: 3 },
+        publisherIds: ['media'],
+        status: 'active',
+        approval: 'inherit',
+      },
+    ]);
+    const drive = page.getByRole('button', { name: /DriveWise Auto Insurance/ });
+    await expect(drive).toBeVisible();
+    await capture(page, mode + '-offers');
+    await drive.click();
+    await page.getByRole('button', { name: 'Duplicate and edit' }).click();
+    await expect(page.getByLabel('Official guidelines')).toHaveValue('Only use verifiable quotes.');
+    await page.getByLabel('Guideline set name').fill('DriveWise guidelines');
+    await page.getByLabel('Official guidelines').fill('Apply DriveWise rules only.');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await expect.poll(() => submissions.length).toBe(2);
+    expect(submissions[1]).toMatchObject({
+      id: key,
+      version: 'initial',
+      newSet: { name: 'DriveWise guidelines', text: 'Apply DriveWise rules only.' },
+    });
+  });
+}
+test('publisher submits only against the selected second Auto offer', async ({ page }) => {
+  const submissions = await setup(page, true);
+  let selected: FormDataEntryValue | null = null;
+  await page.route('**/api/client/kissterra/reviews', async (r) => {
+    const req = r.request();
+    const form = await new Response(req.postDataBuffer(), {
+      headers: { 'content-type': req.headers()['content-type'] },
+    }).formData();
+    selected = form.get('vertical');
+    return r.fulfill({ json: { job_id: '1', status: 'queued' } });
+  });
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto('/client/uploads?surface=client');
+  await expect(page.getByRole('button', { name: 'Offers', exact: true })).toHaveCount(0);
+  await page.getByLabel('Offer', { exact: true }).click();
+  await expect(page.getByRole('option', { name: 'QuoteScan' })).toBeVisible();
+  await expect(page.getByRole('option', { name: 'DriveWise' })).toBeVisible();
+  await capture(page, 'desktop-publisher');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Offer', { exact: true }).click();
+  await capture(page, 'mobile-publisher');
+  await page.getByRole('option', { name: 'DriveWise' }).click();
+  await page.getByRole('button', { name: 'Ad copy', exact: true }).click();
+  await page.getByLabel('Ad copy', { exact: true }).fill('Sample');
+  await page.getByRole('button', { name: 'Submit for review', exact: true }).click();
+  await expect.poll(() => selected).toBe(key);
+  expect(submissions).toHaveLength(0);
+});
+
+test('a saved offer can receive a new named policy and a conflicting save leaves the draft intact', async ({
+  page,
+}) => {
+  await setup(page);
+  await page.goto('/client/offers?surface=client');
+  await page.getByRole('button', { name: /QuoteScan Auto Insurance/ }).click();
+  await page.locator('#offer-guideline').click();
+  await page.getByRole('option', { name: 'Create new guidelines' }).click();
+  await page.getByLabel('Guideline set name').fill('New Auto guidelines');
+  await page.getByLabel('Official guidelines').fill('Check every price against the source.');
+  let request;
+  await page.route('**/api/client/kissterra/offers', (r) => {
+    request = r.request().postDataJSON();
+    return r.fulfill({ status: 409, json: { detail: 'That guideline name is already in use.' } });
+  });
+  await page.getByRole('button', { name: 'Assign guidelines' }).click();
+  await expect(page.getByRole('alert')).toContainText('already in use');
+  await expect(page.getByLabel('Official guidelines')).toHaveValue('Check every price against the source.');
+  expect(request).toMatchObject({
+    id: 'offer:kissterra',
+    version: 'initial',
+    categoryId: 'auto-insurance',
+    newSet: { name: 'New Auto guidelines', text: 'Check every price against the source.' },
+  });
+});
+
+test('a paused offer cannot silently redirect a publisher draft', async ({ page }) => {
+  await page.clock.install();
+  await setup(page, true);
+  await page.goto('/client/uploads?surface=client');
+  await page.getByLabel('Offer', { exact: true }).click();
+  await page.getByRole('option', { name: 'DriveWise' }).click();
+  await page.getByRole('button', { name: 'Ad copy', exact: true }).click();
+  await expect(page.getByLabel('Offer', { exact: true })).toContainText('DriveWise');
+  await page.getByLabel('Ad copy', { exact: true }).fill('Existing draft');
+  await page.route('**/api/client/kissterra/verticals', (r) =>
+    r.fulfill({ json: [{ verticalId: 'auto-insurance', name: 'QuoteScan' }] }),
+  );
+  await page.clock.fastForward(31000);
+  await expect(page.getByText(/selected offer is no longer available/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Submit for review', exact: true })).toBeDisabled();
+  await expect(page.getByLabel('Ad copy', { exact: true })).toHaveValue('Existing draft');
+  await page.getByLabel('Offer', { exact: true }).click();
+  await page.getByRole('option', { name: 'QuoteScan' }).click();
+  await expect(page.getByRole('button', { name: 'Submit for review', exact: true })).toBeEnabled();
+});
+
+test('the agency portal does not advertise or open offer management', async ({ page }) => {
+  await page.route('**/api/client/session', (r) =>
+    r.fulfill({
+      json: {
+        role: 'client',
+        username: 'agency-fixture',
+        portals: [{ client_id: 'rezono', display_name: 'Rezono' }],
+      },
+    }),
+  );
+  const requests: string[] = [];
+  await page.route('**/api/client/rezono/**', (r) => {
+    requests.push(r.request().url());
+    return r.fulfill({ json: [] });
+  });
+  await page.goto('/client/offers?surface=client');
+  await expect(page.getByText('Only advertisers can manage offers.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Offers', exact: true })).toHaveCount(0);
+  expect(requests.filter((url) => url.endsWith('/offers'))).toHaveLength(0);
+});
