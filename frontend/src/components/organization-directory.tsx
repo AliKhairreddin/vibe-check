@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, BookOpen, Building2, Check, ChevronRight, Copy, Info, Layers3, Plus, RefreshCw, Search, Users, Webhook } from 'lucide-react';
+import { ArrowLeft, BookOpen, Building2, Check, ChevronRight, Copy, Eye, Info, Layers3, Plus, RefreshCw, Search, Users, Webhook } from 'lucide-react';
+import { useRouterState } from '@tanstack/react-router';
+import { PortalPreview } from './portal-preview';
+import { HCP_SET, HOME_NOTE } from './portal-preview-model';
 import type { Directory, DirectoryPolicy, Entry, Guideline, Offer, Organization } from '../../../shared/directory';
 import { DirectoryRules, GuidelineHistory, useGuidelineVersion } from './directory-rules';
 import { SubmissionSettings } from './directory-submissions';
@@ -9,7 +12,7 @@ import { requestJson } from '@/lib/api';
 import { isDemo } from '@/lib/demo';
 import { useAdminAccess } from './admin-access-gate';
 import { Badge } from './ui/badge';
-import { Button } from './ui/button';
+import { Button, buttonVariants } from './ui/button';
 import { Checkbox } from './ui/checkbox';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
@@ -127,6 +130,7 @@ export function OrganizationDirectory() {
 }
 
 function DirectoryPage() {
+  const preview = useRouterState({select: state => state.location.search.preview === 'portals'});
   const [kind, setKind] = useState<Kind>('organization');
   const [search, setSearch] = useState('');
   const [stack, setStack] = useState<Row[]>([]);
@@ -136,6 +140,7 @@ function DirectoryPage() {
   if (!data) return <div role="status" className="flex items-center gap-3 text-sm">
     {query.error ? <>{query.error.message}<Button variant="outline" onClick={() => void query.refetch()}>Retry</Button></> : 'Loading directory…'}
   </div>;
+  if (preview) return <PortalPreview data={data} stale={!!query.error} />;
   const model = directoryModel(data);
   const options = kinds.map(value => ({value, label: tabs[value].title + ' (' + model.entries.filter(e => e.kind === value).length + ')'}));
   const rows = model.entries.filter(e => e.kind === kind).map(entry => ({entry, ...model.summary(entry)}))
@@ -166,6 +171,8 @@ function DirectoryPage() {
         <Input type="search" className="h-10 pl-9" placeholder={'Search ' + tabs[kind].title.toLowerCase()} aria-label="Search directory"
           value={search} onChange={e => setSearch(e.target.value)} />
       </div>
+      <a href="/organizations?preview=portals" className={buttonVariants({variant:'outline', className:'h-10 max-lg:size-10'})}
+        aria-label="Preview portals" title="Preview portals"><Eye /><span className="hidden lg:inline">Preview portals</span></a>
       <Button variant="outline" size="icon" className="size-10" aria-label="Reload directory" disabled={query.isFetching}
         onClick={() => void query.refetch()}><RefreshCw className={query.isFetching ? 'animate-spin' : ''} /></Button>
       {next && <Button className="h-10 max-lg:size-10" onClick={() => open({entry: next, revision: 0})} aria-label={newLabel}>
@@ -394,7 +401,8 @@ function DirectoryEditor({model: latest, row, onOpen, onClose, onBack, onSaved}:
             {entry.kind === 'guideline' && <>
               {id && <div className="grid min-w-0 gap-2 rounded-lg bg-muted/50 p-3 text-sm wrap-anywhere">
                 <p className="font-medium">Directory version {row.revision}</p>
-                {source && <p>Copied from {model.liveName('offer:' + source.offerId)} · {source.vertical}
+                {id === HCP_SET && <p>{HOME_NOTE}</p>}
+                {source && id !== HCP_SET && <p>Copied from {model.liveName('offer:' + source.offerId)} · {source.vertical}
                   {source.baseVersion ? ' · Default v' + source.baseVersion : ''}
                   {source.verticalVersion ? ' · Category v' + source.verticalVersion : ''}. Changes here stay separate from the original.</p>}
                 {!!model.usage(id).length && <p>Also used for {model.usage(id).join(', ')}</p>}
@@ -413,7 +421,7 @@ function DirectoryEditor({model: latest, row, onOpen, onClose, onBack, onSaved}:
               <GuidelineHistory id={id} revision={row.revision} />
             </>}
             {entry.kind === 'offer' && <>
-              {id === 'directory:hcp' && <p className="rounded-lg bg-muted/50 p-3 text-sm">HCP is a separate Home offer. Earlier Home reviews remain under ACP. No publisher access or rules were inherited.</p>}
+              {id === 'directory:hcp' && <p className="rounded-lg bg-muted/50 p-3 text-sm">HCP is a separate Home offer. Earlier Home reviews remain under ACP. No publisher access was inherited. {entry.guidelineId === HCP_SET && HOME_NOTE}</p>}
               <Field label="Vertical"><Input id="directory-Vertical" className="h-10" list="directory-verticals" maxLength={100}
                 placeholder="Choose or enter a category" value={entry.vertical} onChange={e => set({...entry, vertical: e.target.value})} />
                 <datalist id="directory-verticals">{VERTICAL_CATALOG.map(([code,name]) => <option value={name} key={code} />)}</datalist>

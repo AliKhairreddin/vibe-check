@@ -1,7 +1,7 @@
 import { isDemo, pageUrl } from '@/lib/demo';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Activity, ArrowUpRight, Building2, CheckCircle2, Copy, Cpu, Database, Gauge, HardDrive, LoaderCircle, RefreshCw, Users } from 'lucide-react';
+import { Activity, ArrowUpRight, Building2, CheckCircle2, Copy, Cpu, Database, Eye, Gauge, HardDrive, LoaderCircle, RefreshCw, Users } from 'lucide-react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { requestJson } from '@/lib/api';
 import type { Invitation } from '@/lib/workspace-api';
@@ -37,12 +37,15 @@ export function PlatformDashboard() {
   const stressed = fresh.some(instance => (instance.cpuPercent ?? 0) >= 85 || (instance.memoryLimitBytes && (instance.memoryBytes ?? 0) / instance.memoryLimitBytes >= .85)) || (workers > 0 && active >= workers && queued > 0);
   const traffic = overview?.traffic.map(point => ({ ...point, label: new Date(point.hour).toLocaleTimeString([], { hour: '2-digit' }) })) ?? [];
   return <div className="grid gap-4 sm:gap-6">
-    <header className="flex items-center justify-between gap-3">
+    <header className="flex items-center justify-between gap-2">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Platform overview</h1>
         <p className="mt-1 text-sm text-muted-foreground">Service health and activity across advertisers and publishers.</p>
       </div>
-      {!isDemo() && <a href={pageUrl('/organizations')} aria-label="Organizations" className={buttonVariants({variant: 'outline', className: 'ml-auto max-sm:size-10'})}><Building2 /><span className="hidden sm:inline">Organizations</span></a>}
+      {!isDemo() && <>
+        <a href="/organizations?preview=portals" title="Preview portals" aria-label="Preview portals" className={buttonVariants({variant: 'outline', className: 'ml-auto max-xl:size-10'})}><Eye /><span className="hidden xl:inline">Preview portals</span></a>
+        <a href={pageUrl('/organizations')} aria-label="Organizations" className={buttonVariants({variant: 'outline', className: 'max-lg:size-10'})}><Building2 /><span className="hidden lg:inline">Organizations</span></a>
+      </>}
       <Button variant="outline" className="max-sm:size-10" aria-label="Refresh platform overview" onClick={() => void query.refetch()} disabled={query.isFetching}>
         <RefreshCw className={query.isFetching ? 'animate-spin' : ''} /><span className="hidden sm:inline">Refresh</span>
       </Button>

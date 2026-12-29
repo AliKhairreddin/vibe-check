@@ -8,7 +8,17 @@ The platform owner opens **Organizations** at [admin.adchecked.com/organizations
 - In **Portal accounts**, assign each advertiser portal or publisher membership to its organization. Multiple rows can represent one shared login. Assigning a portal account and editing an offer's publisher list are separate actions.
 - In **API integrations**, associate a partner with its organization and offers. Check **Live configuration** for the current allowed offers, shared history and scopes on active keys. A suspended partner cannot use those permissions.
 
-## Preview submissions
+## Preview all three portals
+
+Select **Preview portals** on Platform overview or in Organizations. The [owner preview](https://admin.adchecked.com/organizations?preview=portals) starts with a copy of the directory. Switch roles and organizations in the top bar. Reset, refresh or leave to discard all simulated changes.
+
+- **Advertiser** lets you create an offer, choose or customize guidelines, link publishers and try a company-wide submission setup. A guideline shared across offers updates all those previews. Only the preview copy changes.
+- **Publisher** shows linked destinations. One is selected automatically. Choose a sample or enter a draft to simulate a submission without uploading files or visiting a URL. File selection uses only the file name. No creative analysis runs. The offer supplies its category. An additional agency check receives a separate decision.
+- **Agency** lets you link publishers, pick general standards and add category rules. For an empty agency like Rezono, select **Try sample setup**, then **Try as publisher**. Choose an Auto offer and check the option to include the agency. Open each review from the simulated receipt and switch back to Publisher to compare decisions.
+
+The preview uses existing owner-only directory reads. There is no impersonation, permission change, new login, messaging, review job or write to the directory. Publisher membership warnings reflect the current portal where linked. A preview of a directory relationship does not establish live access.
+
+## Preview submissions in the directory
 
 Open an organization and use **Submission settings**. Offer-specific submissions use that offer's saved set. Choose general review guidelines to accept submissions under the company or agency name. For companies with offers, **Accept general submissions only** hides individual destinations in the preview. General and agency reviews cover only that scope. Neither grants individual offer approval.
 
@@ -23,5 +33,7 @@ The internal Convex mutation `directory:initialize` creates missing directory re
 After initialization, `directory:initializeLibrary` adds Home Coverage Pro under Digital Nudge with no inherited publishers or rules. Historical Home reviews stay under ACP. Rezono's empty, disabled workspace is retained as a portal and excluded from business offers. Its agency links start empty. Its live portal role remains visible under **Portal accounts**.
 
 The same transaction copies the existing default and applicable active Auto and Home rules for the four built-in workspaces. It records the source versions, assigns matching Auto sets and leaves Home sets available for later assignment. A missing Home policy never falls back to Auto. These are independent copies. Repeating the import skips existing sets and preserves later edits. Live guideline changes do not refresh the copies.
+
+The subsequent internal mutation `directory:splitCoverage` takes the reviewed combined ACP directory v1 and creates ACP v2 and HCP v1 in one transaction. It preserves the historical document and each category's relevant imagery exceptions. HCP uses the Home/Renters section and shared rules. It omits the driving-record language, Auto pricing and brand-specific approval terms. Confirm Home pricing, savings, discounts, disclosure amount and branding before live use. HCP inherits no publishers. The operation refuses conflicting assignments or an edited source. Repeating it after the split preserves later changes.
 
 New source records appear on the next directory read, even before initialization. Live details reflect the source each time the directory loads. Saved relationship lists stay as edited when live memberships or permissions change. Compare the read-only details before updating them. Concurrent edits to the same saved record require a reload. The directory currently supports up to 2,000 combined entries and fails explicitly if it cannot load a complete roster.

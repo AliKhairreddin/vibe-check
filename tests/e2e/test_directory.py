@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from app.review_pipeline import partner_api as api, storage
+from app.review_pipeline.policy_seeds import seeded_offer_inputs
 
 
 def test_directory_isolated_from_portals_and_partner_grants(local_database):
@@ -91,6 +92,11 @@ def test_library_versions_scopes_and_agency_are_directory_only(local_database):
 
     run('advertiserAccounts:createComplimentary', {'clientId': 'rezono', 'name': 'Rezono',
         'contactName': 'Fixture', 'inviteHash': 'b' * 64})
+    acp = seeded_offer_inputs()['acp']
+    storage._convex_call('mutation', 'offers:upsert', {'offerId': 'acp', 'displayName': 'ACP',
+        'enabled': True, 'isDefault': False, 'officialGuidelines': acp.official_guidelines,
+        'internalOverrides': [{'overrideId': r.override_id, **r.model_dump(exclude={'override_id'})}
+                              for r in acp.internal_overrides]})
     storage._convex_call('mutation', 'offers:upsert', {'offerId': 'kissterra', 'displayName': 'Kissterra',
         'enabled': True, 'isDefault': False, 'internalOverrides': [], 'officialGuidelines': 'Private shared rules'})
     for vertical in ['Auto', 'Home']:
@@ -107,6 +113,8 @@ def test_library_versions_scopes_and_agency_are_directory_only(local_database):
 
     before = live()
     run('directory:initialize')
+    original = rows()['offer:acp']
+    save(original, entry={**original['entry'], 'organizationId': 'company:digital-nudge'})
     assert int(run('directory:initializeLibrary')) > 0
     assert int(run('directory:initializeLibrary')) == 0
     d = rows()
@@ -119,6 +127,22 @@ def test_library_versions_scopes_and_agency_are_directory_only(local_database):
     assert home['entry']['organizationId'] == nudge and home['entry']['vertical'] == 'Home Insurance'
     assert not home['entry'].get('guidelineId') and not home['entry']['publisherIds']
     assert all('directory:hcp' not in row['entry'].get('offerIds', []) for row in d.values())
+    acp_id = d['offer:acp']['entry']['guidelineId']
+    combined = version(acp_id, 1)
+    run('directory:splitCoverage')
+    home = rows()['directory:hcp']
+    hcp_id = home['entry']['guidelineId']
+    assert home['entry']['publisherIds'] == [] and hcp_id != acp_id
+    assert rows()[acp_id]['revision'] == 2 and version(acp_id, 1) == combined
+    acp_copy = json.dumps(version(acp_id, 2)['policy'])
+    hcp_copy = json.dumps(version(hcp_id, 1)['policy'])
+    for term in ('driving record', 'car-crash', 'DUIs', '$19', 'AutoCoverage Pro', '$89'):
+        assert term in acp_copy and term not in hcp_copy
+    for term in ('house fires', 'house-fire'):
+        assert term in hcp_copy and term not in acp_copy
+    for term in ('claims history', 'visible injury', 'government-and-public-figures', 'personalized by name or geography'):
+        assert term in acp_copy and term in hcp_copy
+    assert '### Health' not in acp_copy + hcp_copy
     auto_id = d['offer:kissterra']['entry']['guidelineId']
     auto = version(auto_id, 1)['policy']
     assert 'Private shared rules' in auto['officialGuidelines'] and 'Only for Home' not in auto['officialGuidelines']
@@ -158,6 +182,8 @@ def test_library_versions_scopes_and_agency_are_directory_only(local_database):
         save(org, entry={**config, 'categoryRules': [supplement, supplement]})
     save(org, entry=config)
     save(rezono, entry={**rezono['entry'], 'agencyPublisherIds': [nudge]})
+    run('directory:splitCoverage')
+    assert rows()['directory:hcp']['entry']['guidelineId'] == gid
     assert int(run('directory:initializeLibrary')) == 0
     assert rows()['advertiser:rezono']['entry']['agencyPublisherIds'] == [nudge]
     assert rows()[gid] == second

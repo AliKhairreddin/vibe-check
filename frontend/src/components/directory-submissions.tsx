@@ -10,11 +10,11 @@ import { Select } from './ui/select';
 
 type Props = {
   org: Organization; library: Guideline[]; offers: Offer[]; organizations: Organization[];
-  onChange: (org: Organization) => void; onCreate: () => void;
+  onChange: (org: Organization) => void; onCreate: () => void; sandbox?: boolean;
 };
 
 // A preview of directory settings only. Do not use this component to determine access.
-export function SubmissionSettings({org, library, offers, organizations, onChange, onCreate}: Props) {
+export function SubmissionSettings({org, library, offers, organizations, onChange, onCreate, sandbox}: Props) {
   const [chosen, setChosen] = useState('');
   const [sample, setSample] = useState('');
   const [publisher, setPublisher] = useState('');
@@ -80,7 +80,7 @@ export function SubmissionSettings({org, library, offers, organizations, onChang
         onClick={() => updateRules([...rules, {vertical: '', guidelineId: ''}])}><Plus />Add category rules</Button>
         : <p className="text-xs text-muted-foreground">Save a second set to add category rules.</p>}
     </>}
-    {(!!owned.length || !!general) && <div className="grid min-w-0 gap-3 rounded-lg border bg-muted/20 p-3 wrap-anywhere">
+    {!sandbox && (!!owned.length || !!general) && <div className="grid min-w-0 gap-3 rounded-lg border bg-muted/20 p-3 wrap-anywhere">
       <h4 className="flex items-center gap-2 font-medium"><Eye className="size-4" />Publisher preview · Directory only</h4>
       {!!publishers.length && <Select aria-label="Preview as publisher" className="h-10 w-full"
         value={as?.id ?? ''} options={[{value:'',label:'All directory destinations'},

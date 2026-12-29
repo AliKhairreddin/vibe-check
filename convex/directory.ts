@@ -371,3 +371,78 @@ export const initializeLibrary = internalMutation({
     return writes;
   },
 });
+
+// Split only the reviewed directory copy. Keep the combined document in ACP v1.
+function coveragePolicy(original: DirectoryPolicy, home: boolean): DirectoryPolicy {
+  function replaceOnce(text: string, from: string, to: string) {
+    if (text.split(from).length !== 2) throw new Error('Coverage source changed. Review before splitting.');
+    return text.replace(from, to);
+  }
+  const sections = original.officialGuidelines.split('\n### ');
+  if (sections.length !== 4 || !sections[1].startsWith('Auto\n') || !sections[2].startsWith('Home/Renters\n')
+      || !sections[3].startsWith('Health\n')) throw new Error('Unexpected coverage sections.');
+  const shared = home ? replaceOnce(sections[0], 'driving record or claims history', 'claims history') : sections[0];
+  const section = home ? replaceOnce(sections[2], 'Home/Renters\n', 'Home\n') : sections[1];
+  const officialGuidelines = shared + '\n### ' + section.trimEnd();
+  const modified = new Set<string>();
+  const internalOverrides = original.internalOverrides.map(rule => {
+    let {guidance} = rule;
+    if (rule.overrideId === 'audience-and-fear-imagery') {
+      guidance = replaceOnce(guidance, 'car-crash and house-fire imagery', home ? 'house-fire imagery' : 'car-crash imagery');
+    } else if (home && rule.overrideId === 'savings-discounts-and-pricing') {
+      // No Home amounts or discount caps were confirmed in the mixed source.
+      const start = 'Direct and guaranteed rate/savings/qualification language';
+      if (!guidance.includes('The auto-rate floor is $19/month.') || !guidance.includes(start)) {
+        throw new Error('Review the pricing rule before splitting.');
+      }
+      guidance = '“You’ll get $X back in your pocket” requires an approved claim and must not be personalized by name or geography. '
+        + guidance.slice(guidance.indexOf(start));
+    } else if (home && rule.overrideId === 'rate-disclaimer-sync') {
+      guidance = replaceOnce(guidance, '“Average expenditure $89/month” (or equivalent)', 'an average expenditure disclosure');
+    } else if (home && rule.overrideId === 'testimonials-email-sms-domain') {
+      guidance = replaceOnce(guidance, ' Do not use “AutoCoverage Pro” directly in creatives; white-label variants are allowed.', '');
+    } else return rule;
+    modified.add(rule.overrideId);
+    return {...rule, guidance};
+  });
+  if (modified.size !== (home ? 4 : 1)) throw new Error('Unexpected coverage rules.');
+  return {officialGuidelines, internalOverrides};
+}
+
+export const splitCoverage = internalMutation({
+  args: {},
+  handler: async ctx => {
+    const directory = await ctx.db.query('directoryEntries').take(2001);
+    const records = new Map(directory.map(row => [row.entry.id, row]));
+    const company = 'company:digital-nudge';
+    const auto = records.get('offer:acp')?.entry;
+    const home = records.get('directory:hcp');
+    const acp = records.get('guideline:acp:auto-insurance');
+    const id = 'guideline:hcp:home-insurance';
+    if (records.has(id)) return {changed: false};
+    if (directory.length >= 2000) throw new ConvexError('Directory capacity reached');
+    if (auto?.kind !== 'offer' || auto.organizationId !== company || auto.vertical !== 'Auto Insurance' ||
+        home?.entry.kind !== 'offer' || home.entry.organizationId !== company || home.entry.vertical !== 'Home Insurance' ||
+        home.entry.guidelineId || acp?.entry.kind !== 'guideline' || acp.entry.organizationId !== company ||
+        acp.entry.source?.offerId !== 'acp' || acp.entry.source.verticalVersion !== 0 || acp.revision !== 1 ||
+        auto.guidelineId !== acp.entry.id || directory.some(({entry}) =>
+          (entry.kind === 'offer' && entry.id !== auto.id && entry.guidelineId === auto.guidelineId) ||
+          (entry.kind === 'organization' && (entry.generalGuidelineId === auto.guidelineId ||
+            entry.categoryRules?.some(r => r.guidelineId === auto.guidelineId))) ||
+          (entry.kind === 'guideline' && entry.organizationId === company && entry.name.toLowerCase() === 'hcp guidelines'))) {
+      throw new Error('Coverage assignments or rules changed. Reconcile them first.');
+    }
+    const original = await ctx.db.query('directoryGuidelineVersions').withIndex('by_guideline_revision',
+      q => q.eq('guidelineId', acp.entry.id).eq('revision', 1)).unique();
+    if (!original) throw new Error('Missing original coverage policy.');
+    const hcp: Guideline = {id, name: 'HCP Guidelines', kind: 'guideline', organizationId: company,
+      source: {...acp.entry.source, vertical: 'Home Insurance'}};
+    const updatedAt = Date.now();
+    await writeVersion(ctx, acp.entry, 2, coveragePolicy(original.policy, false));
+    await writeVersion(ctx, hcp, 1, coveragePolicy(original.policy, true));
+    await ctx.db.patch(acp._id, {revision: 2, updatedAt});
+    await ctx.db.insert('directoryEntries', {entry: hcp, revision: 1, updatedAt});
+    await ctx.db.patch(home._id, {entry: {...home.entry, guidelineId: id}, revision: home.revision + 1, updatedAt});
+    return {changed: true, autoRevision: 2, homeRevision: 1};
+  },
+});

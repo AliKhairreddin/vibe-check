@@ -19,7 +19,7 @@ const entries: Entry[] = [
   {kind: 'integration', id: 'partner', organizationId: '', offerIds: ['offer:acp']},
 ];
 
-async function openDirectory(page: Page, role = 'owner') {
+async function openDirectory(page: Page, role = 'owner', preview = false) {
   const data: Directory = {
     entries: entries.map(entry => ({entry, revision: 1})),
     liveOffers: [{id: 'offer:acp', code: 'acp', name: 'ACP', enabled: true},
@@ -31,6 +31,18 @@ async function openDirectory(page: Page, role = 'owner') {
   await page.route('**/api/admin/session', route => route.fulfill({json: {authorized: true, role, username: 'fixture'}}));
   const requests: string[] = [];
   const versions = new Map<string, GuidelineVersion>();
+  if (preview) {
+    data.entries = data.entries.filter(r => !['rules','add'].includes(r.entry.id));
+    const home = 'guideline:hcp:home-insurance';
+    data.entries.push({entry:{kind:'guideline',id:home,name:'HCP Guidelines',organizationId:'co'},revision:1});
+    for (const r of data.entries) {
+      if (r.entry.kind === 'offer' && r.entry.organizationId === 'co') {
+        r.entry = {...r.entry, guidelineId:r.entry.id === 'offer:acp' ? 'base' : home};
+      }
+      if (r.entry.kind === 'guideline') versions.set(r.entry.id + '-1', {name:r.entry.name,revision:1,updatedAt:1000,
+        policy:{officialGuidelines:'Private rules for ' + r.entry.name,internalOverrides:[]}});
+    }
+  }
   await page.route('**/api/admin/directory/guideline?*', route => {
     const q = new URL(route.request().url()).searchParams;
     const result = versions.get(q.get('id') + '-' + q.get('revision'));
@@ -54,7 +66,7 @@ async function openDirectory(page: Page, role = 'owner') {
     data.entries = [...data.entries.filter(r => r.entry.id !== row.entry.id), row];
     return route.fulfill({json: row});
   });
-  await page.goto('/organizations?surface=admin');
+  await page.goto(preview ? '/organizations?preview=portals' : '/organizations?surface=admin');
   return {data, requests};
 }
 
@@ -230,4 +242,132 @@ test('an agency can preview general and category rules without creating an offer
   await page.getByRole('option', {name:/^Guidelines/}).click();
   await page.getByRole('button', {name:'New guideline set'}).click();
   await capture(page, 'mobile-library');
+});
+
+test('portal preview isolates advertiser setup, publisher routing and agency decisions from all live writes', async ({page}) => {
+  await page.setViewportSize({width:1920,height:1060});
+  const network: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/') && (request.method() !== 'GET' ||
+      !['/api/admin/session','/api/admin/directory','/api/admin/directory/guideline'].includes(path))) network.push(path);
+  });
+  const {requests} = await openDirectory(page,'owner',true);
+  const button = (name: string) => page.getByRole('button',{name,exact:true});
+  const tabs = page.getByRole('group',{name:'Advertiser sections'});
+  await expect(page.getByRole('heading',{name:'Portal preview'})).toBeVisible();
+  await expect(page.getByText(/Confirm Home rates/)).toBeVisible();
+  await capture(page,'preview-advertiser');
+  await page.getByRole('button',{name:'Collapse navigation'}).click();
+  await button('New offer').click();
+  const editor = page.getByRole('dialog');
+  await editor.getByLabel('Offer name').fill('Additional offer');
+  await editor.getByLabel('Category').fill('Auto Insurance');
+  await editor.getByLabel('Choose guideline set').click();
+  await page.getByRole('option',{name:'General requirements'}).click();
+  await editor.getByRole('checkbox',{name:'Test Publisher'}).check();
+  await capture(page,'preview-edit');
+  await button('Apply to preview').click();
+  await expect(page.getByRole('heading',{name:'Additional offer'})).toBeVisible();
+  await tabs.getByRole('button',{name:'Guidelines'}).click();
+  await button('Edit').first().click();
+  await expect(editor.getByLabel('Official guidelines')).toHaveValue('Private rules for General requirements');
+  await editor.getByLabel('Guideline name').fill('Shared preview set');
+  await button('Apply to preview').click();
+  await button('Agency').click();
+  await expect(button('New offer')).toHaveCount(0);
+  await button('Try sample setup').click();
+  await expect(page.getByText('General checks enabled in preview')).toBeVisible();
+  await capture(page,'preview-agency');
+  await button('Try as publisher').click();
+  const submit = page.getByLabel('Submit to',{exact:true});
+  await submit.click();
+  await page.getByRole('option',{name:/Auto Coverage Pro/}).click();
+  await page.getByRole('checkbox',{name:/Also request an agency check/}).check();
+  await button('Use sample').click();
+  await expect(page.getByText('Shared preview set')).toHaveCount(0);
+  await expect(page.getByText(/Creative vertical/)).toHaveCount(0);
+  await capture(page,'preview-publisher');
+  await button('Simulate submission').click();
+  await button('View Rezono review').click();
+  await expect(page.getByText(/General agency standards · v1 \+ Auto claim checks · v1/)).toBeVisible();
+  await expect(page.getByText(/Shared preview set/)).toHaveCount(0);
+  await button('Simulate approval').click();
+  await button('Publisher').click();
+  await expect(page.getByText('Approved',{exact:true})).toBeVisible();
+  await expect(page.getByText('In review',{exact:true})).toBeVisible();
+  await submit.click();
+  await page.getByRole('option',{name:/Agency check/}).click();
+  await button('Use sample').click();
+  await button('Simulate submission').click();
+  await button('View Rezono review').click();
+  await expect(page.getByText('Needs clarification')).toBeVisible();
+  await button('Reset preview').click();
+  await expect(button('Try sample setup')).toBeVisible();
+  await button('Advertiser').click();
+  await expect(page.getByRole('heading',{name:'Additional offer'})).toHaveCount(0);
+  await page.getByRole('link',{name:'Exit preview'}).click();
+  await expect(page.getByRole('heading',{name:'Directory'})).toBeAttached();
+  expect(network).toEqual([]);
+  expect(requests.every(r => r === 'GET')).toBe(true);
+});
+
+test('mobile publisher preview defaults to one offer and never sends files', async ({page}) => {
+  await page.setViewportSize({width:375,height:812});
+  await openDirectory(page,'owner',true);
+  const button = (name: string) => page.getByRole('button',{name,exact:true});
+  await expect(button('New offer')).toBeVisible();
+  await capture(page,'phone-advertiser');
+  await button('Open navigation').click();
+  await capture(page,'phone-nav');
+  await page.keyboard.press('Escape');
+  await button('Publisher').click();
+  await page.getByLabel('Preview organization').click();
+  await page.getByRole('option',{name:'Test Publisher'}).click();
+  await expect(page.getByLabel('Submit to',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('Auto Coverage Pro · Digital Nudge')).toBeVisible();
+  await page.getByLabel('Choose a creative').setInputFiles({name:'Example.png',mimeType:'image/png',buffer:Buffer.from('sample')});
+  await button('Simulate submission').click();
+  await expect(page.getByText('Example.png')).toBeVisible();
+  await capture(page,'phone-publisher');
+  await button('View Digital Nudge review').click();
+  await expect(page.getByText('From Test Publisher')).toBeVisible();
+  await button('Agency').click();
+  await button('Try sample setup').click();
+  await capture(page,'phone-agency');
+});
+
+test('portal preview rejects employees even from the direct URL',async({page}) => {
+  const {requests} = await openDirectory(page,'employee',true);
+  await expect(page.getByText('Only the platform owner can open the directory.')).toBeVisible();
+  expect(requests).toEqual([]);
+});
+
+test('company-only preview preserves offer assignments, while approval stays general', async ({page}) => {
+  const {requests} = await openDirectory(page,'owner',true);
+  const button = (name:string) => page.getByRole('button',{name,exact:true});
+  await button('Submissions').click();
+  await page.getByLabel('Company review guidelines').click();
+  await page.getByRole('option',{name:'General requirements'}).click();
+  await page.getByRole('checkbox',{name:'Accept general submissions only'}).check();
+  await button('Publisher').click();
+  await page.getByLabel('Preview organization').click();
+  await page.getByRole('option',{name:'Test Publisher'}).click();
+  await expect(page.getByText('Digital Nudge · General review')).toBeVisible();
+  await expect(page.getByText('Auto Coverage Pro · Digital Nudge')).toHaveCount(0);
+  await button('Headlines').click();
+  await button('Use sample').click();
+  await button('Simulate submission').click();
+  await button('View Digital Nudge review').click();
+  await expect(page.getByText('Company review · Preview only')).toBeVisible();
+  await button('Simulate approval').click();
+  await button('Publisher').click();
+  await expect(page.getByText('Approved',{exact:true})).toBeVisible();
+  await button('Reset preview').click();
+  await expect(page.getByText('Auto Coverage Pro · Digital Nudge')).toBeVisible();
+  await expect(page.getByText('Approved',{exact:true})).toHaveCount(0);
+  await page.getByRole('link',{name:'Exit preview'}).click();
+  await page.getByRole('link',{name:'Preview portals'}).click();
+  await expect(page.getByRole('heading',{name:'Portal preview'})).toBeVisible();
+  expect(requests.every(r => r === 'GET')).toBe(true);
 });
