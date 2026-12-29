@@ -71,3 +71,94 @@ def test_directory_isolated_from_portals_and_partner_grants(local_database):
     assert directory()['liveOffers'] == snapshot['liveOffers']
     assert directory()['integrations'] == snapshot['integrations']
     assert live_configuration() == original
+
+
+def test_library_versions_scopes_and_agency_are_directory_only(local_database):
+    def run(function, args=None):
+        return subprocess.check_output(['./node_modules/.bin/convex', 'run', function, json.dumps(args or {})])
+
+    def directory():
+        return storage._convex_call('query', 'directory:list', {})
+
+    def rows():
+        return {row['entry']['id']: row for row in directory()['entries']}
+
+    def save(row, **args):
+        return storage._convex_call('mutation', 'directory:save', {**row, **args})
+
+    def version(guideline_id, number):
+        return storage._convex_call('query', 'directory:guideline', {'id': guideline_id, 'revision': number})
+
+    run('advertiserAccounts:createComplimentary', {'clientId': 'rezono', 'name': 'Rezono',
+        'contactName': 'Fixture', 'inviteHash': 'b' * 64})
+    storage._convex_call('mutation', 'offers:upsert', {'offerId': 'kissterra', 'displayName': 'Kissterra',
+        'enabled': True, 'isDefault': False, 'internalOverrides': [], 'officialGuidelines': 'Private shared rules'})
+    for vertical in ['Auto', 'Home']:
+        storage._convex_call('mutation', 'verticals:save', {'clientId': 'kissterra', 'offerId': 'kissterra',
+            'name': vertical + ' Insurance', 'verticalId': vertical.lower() + '-insurance', 'enabled': True,
+            'includeDefault': vertical == 'Auto', 'officialGuidelines': 'Only for ' + vertical, 'expectedVersion': 0,
+            'internalOverrides': [{'overrideId': 'custom', 'title': vertical, 'enabled': True, 'rationale': '',
+                                   'guidance': 'Test only'}]})
+
+    def live():
+        return (storage._convex_call('query', 'offers:list', {'includeDisabled': True}),
+                storage._convex_call('query', 'verticals:list', {'clientId': 'kissterra'}),
+                directory()['accounts'], directory()['integrations'])
+
+    before = live()
+    run('directory:initialize')
+    assert int(run('directory:initializeLibrary')) > 0
+    assert int(run('directory:initializeLibrary')) == 0
+    d = rows()
+    assert 'Private shared rules' not in json.dumps(directory())
+    rezono = d['advertiser:rezono']
+    assert rezono['entry']['agency'] is True and 'offer:rezono' not in d
+    assert any(o['code'] == 'rezono' for o in directory()['liveOffers'])
+    home = d['directory:hcp']
+    nudge = 'company:digital-nudge'
+    assert home['entry']['organizationId'] == nudge and home['entry']['vertical'] == 'Home Insurance'
+    assert not home['entry'].get('guidelineId') and not home['entry']['publisherIds']
+    assert all('directory:hcp' not in row['entry'].get('offerIds', []) for row in d.values())
+    auto_id = d['offer:kissterra']['entry']['guidelineId']
+    auto = version(auto_id, 1)['policy']
+    assert 'Private shared rules' in auto['officialGuidelines'] and 'Only for Home' not in auto['officialGuidelines']
+    assert auto['internalOverrides'][0]['title'] == 'Auto'
+    house = version('guideline:kissterra:home-insurance', 1)['policy']
+    assert 'Only for Home' in house['officialGuidelines'] and 'Private shared rules' not in house['officialGuidelines']
+    with pytest.raises(RuntimeError, match='Invalid guideline owner'):
+        save(home, entry={**home['entry'], 'guidelineId': auto_id})
+    with pytest.raises(RuntimeError, match='Invalid guideline owner'):
+        save(rezono, entry={**rezono['entry'], 'generalGuidelineId': auto_id})
+    extra = save({'revision': 0, 'entry': {**home['entry'], 'id': '', 'name': 'Another Home offer'}})
+    create = {'revision': 0, 'entry': {'kind': 'guideline', 'organizationId': nudge, 'name': 'Standard', 'id': ''}}
+    group = [home, extra]
+    changes = [{'id': r['entry']['id'], 'revision': r['revision'], 'assign': True} for r in group]
+    with pytest.raises(RuntimeError, match='Directory record changed'):
+        save(create, policy=house, assignmentChanges=[changes[0], {**changes[1], 'revision': 42}])
+    assert rows()['directory:hcp'] == home
+    first = save(create, policy=house, assignmentChanges=changes)
+    gid = first['entry']['id']
+    ids = [r['entry']['id'] for r in group]
+    assert all(rows()[key]['entry']['guidelineId'] == gid for key in ids)
+    with pytest.raises(RuntimeError, match='Duplicate guideline name'):
+        save(create, policy=house)
+    with pytest.raises(RuntimeError, match='Directory record changed'):
+        save(first, policy=house, expectedOfferIds=[ids[0]])
+    second = save(first, entry={**first['entry'], 'name': 'Standard renamed'}, policy=auto, expectedOfferIds=ids)
+    assert version(gid, 1)['policy'] == house and version(gid, 2)['policy'] == auto
+    assert second['revision'] == 2 and rows()['directory:hcp']['entry']['guidelineId'] == gid
+    with pytest.raises(RuntimeError, match='Directory record changed'):
+        save(first, policy=auto, expectedOfferIds=ids)
+    with pytest.raises(RuntimeError, match='Invalid guideline owner'):
+        save(second, entry={**second['entry'], 'organizationId': 'advertiser:rezono'}, policy=house, expectedOfferIds=ids)
+    org = d['advertiser:kissterra']
+    supplement = {'vertical': 'Home Insurance', 'guidelineId': 'guideline:kissterra:home-insurance'}
+    config = {**org['entry'], 'generalGuidelineId': auto_id, 'generalOnly': True, 'categoryRules': [supplement]}
+    with pytest.raises(RuntimeError, match='Invalid category rules'):
+        save(org, entry={**config, 'categoryRules': [supplement, supplement]})
+    save(org, entry=config)
+    save(rezono, entry={**rezono['entry'], 'agencyPublisherIds': [nudge]})
+    assert int(run('directory:initializeLibrary')) == 0
+    assert rows()['advertiser:rezono']['entry']['agencyPublisherIds'] == [nudge]
+    assert rows()[gid] == second
+    assert live() == before

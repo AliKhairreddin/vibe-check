@@ -1,7 +1,7 @@
 """Owner-only organization directory. Edits never provision accounts or permissions."""
 from typing import Literal
 
-from fastapi import HTTPException, Request, Response
+from fastapi import HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .review_pipeline import storage
@@ -12,10 +12,21 @@ class Record(BaseModel):
     id: str = Field(max_length=256)
 
 
+class CategoryRule(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    vertical: str = Field(min_length=1, max_length=100)
+    guidelineId: str = Field(min_length=1, max_length=256)
+
+
 class Organization(Record):
     kind: Literal['organization']
     name: str = Field(min_length=1, max_length=160)
     contact: str = Field(max_length=160)
+    agency: bool | None = None
+    agencyPublisherIds: list[str] | None = Field(None, max_length=2000)
+    generalGuidelineId: str | None = Field(None, max_length=256)
+    generalOnly: bool | None = None
+    categoryRules: list[CategoryRule] | None = Field(None, max_length=120)
 
 
 class Assignment(Record):
@@ -29,6 +40,27 @@ class Offer(Assignment):
     website: str = Field(max_length=2048)
     publisherIds: list[str] = Field(max_length=2000)
     confirmed: bool
+    guidelineId: str | None = Field(None, max_length=256)
+
+
+class Guideline(Assignment):
+    kind: Literal['guideline']
+    name: str = Field(min_length=1, max_length=160)
+
+
+class Rule(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    overrideId: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=160)
+    guidance: str = Field(min_length=1, max_length=10000)
+    rationale: str = Field(max_length=5000)
+    enabled: bool
+
+
+class Policy(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    officialGuidelines: str = Field(min_length=1, max_length=200000)
+    internalOverrides: list[Rule] = Field(max_length=200)
 
 
 class Account(Assignment):
@@ -40,19 +72,26 @@ class Integration(Assignment):
     offerIds: list[str] = Field(max_length=2000)
 
 
+class AssignmentChange(Record):
+    revision: int = Field(ge=0)
+    assign: bool
+
+
 class Edit(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     revision: int = Field(ge=0)
-    entry: Organization | Offer | Account | Integration = Field(discriminator='kind')
+    entry: Organization | Offer | Account | Integration | Guideline = Field(discriminator='kind')
+    policy: Policy | None = None
+    expectedOfferIds: list[str] | None = Field(None, max_length=2000)
+    assignmentChanges: list[AssignmentChange] | None = Field(None, max_length=2000)
 
 
-def directory_call(request: Request, response: Response, edit: Edit | None = None):
+def directory_call(request: Request, response: Response, function: str, args: dict):
     from .main import require_settings_admin
     require_settings_admin(request)
     response.headers['Cache-Control'] = 'private, no-store'
     try:
-        result = (storage._convex_call('mutation', 'directory:save', edit.model_dump()) if edit
-                  else storage._convex_call('query', 'directory:list', {}))
+        result = storage._convex_call('mutation' if function == 'save' else 'query', 'directory:' + function, args)
     except Exception as exc:
         errors = {
             'Directory record changed': (409, 'This record changed. Close the panel and reload the directory.'),
@@ -60,6 +99,11 @@ def directory_call(request: Request, response: Response, edit: Edit | None = Non
             'Unknown directory relationship': (422, 'Choose distinct organizations or offers from this directory.'),
             'Confirmed offers need an owner and vertical': (422, 'Select an owner and enter a vertical to confirm the offer.'),
             'Invalid website': (422, 'Enter an HTTP or HTTPS website without credentials.'),
+            'Invalid guideline owner': (422, 'Choose a guideline set from this organization.'),
+            'Invalid category rules': (422, 'Choose one additional set per category, different from the general set.'),
+            'Duplicate guideline name': (409, 'This organization already has a guideline set with that name.'),
+            'Invalid guideline content': (422, 'Add official guidelines and check each internal rule.'),
+            'Guideline too large': (422, 'Shorten the guidelines or rules before saving.'),
             'Directory capacity reached': (503, 'The directory is too large to load completely.'),
         }
         status, message = errors.get(str(exc), (503, 'Could not reach the directory. Reload and try again.'))
@@ -72,8 +116,12 @@ def directory_call(request: Request, response: Response, edit: Edit | None = Non
 def register(app):
     @app.get('/api/admin/directory')
     def read_directory(request: Request, response: Response):
-        return directory_call(request, response)
+        return directory_call(request, response, 'list', {})
+
+    @app.get('/api/admin/directory/guideline')
+    def read_version(request: Request, response: Response, id: str = Query(max_length=256), revision: int = Query(ge=1)):
+        return directory_call(request, response, 'guideline', {'id': id, 'revision': revision})
 
     @app.put('/api/admin/directory')
     def save_directory(request: Request, response: Response, edit: Edit):
-        return directory_call(request, response, edit)
+        return directory_call(request, response, 'save', edit.model_dump(exclude_none=True))

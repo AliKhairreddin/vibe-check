@@ -2,11 +2,30 @@ import { v, type Infer } from 'convex/values';
 
 // These identifiers belong to the directory. They are never authorization grants.
 const id = v.string();
+export const directoryPolicy = v.object({
+  officialGuidelines: v.string(),
+  internalOverrides: v.array(v.object({
+    overrideId: id, title: v.string(), guidance: v.string(), rationale: v.string(), enabled: v.boolean(),
+  })),
+});
+export type DirectoryPolicy = Infer<typeof directoryPolicy>;
+export type GuidelineVersion = { name: string; revision: number; updatedAt: number; policy: DirectoryPolicy };
+
 export const directoryEntry = v.union(
-  v.object({ kind: v.literal('organization'), id, name: v.string(), contact: v.string() }),
+  v.object({ kind: v.literal('organization'), id, name: v.string(), contact: v.string(),
+    agency: v.optional(v.boolean()), agencyPublisherIds: v.optional(v.array(id)),
+    generalGuidelineId: v.optional(id), generalOnly: v.optional(v.boolean()),
+    categoryRules: v.optional(v.array(v.object({vertical: v.string(), guidelineId: id}))) }),
   v.object({
     kind: v.literal('offer'), id, name: v.string(), organizationId: id, publisherIds: v.array(id),
     website: v.string(), vertical: v.string(), confirmed: v.boolean(),
+    guidelineId: v.optional(id), workspaceOnly: v.optional(v.boolean()),
+  }),
+  v.object({
+    kind: v.literal('guideline'), id, name: v.string(), organizationId: id,
+    source: v.optional(v.object({
+      offerId: id, baseVersion: v.optional(v.number()), vertical: v.string(), verticalVersion: v.number(),
+    })),
   }),
   v.object({ kind: v.literal('account'), id, organizationId: id }),
   v.object({ kind: v.literal('integration'), id, organizationId: id, offerIds: v.array(id) }),
@@ -15,6 +34,7 @@ export const directoryEntry = v.union(
 export type Entry = Infer<typeof directoryEntry>;
 export type Organization = Extract<Entry, {kind: 'organization'}>;
 export type Offer = Extract<Entry, {kind: 'offer'}>;
+export type Guideline = Extract<Entry, {kind: 'guideline'}>;
 export type Account = Extract<Entry, {kind: 'account'}>;
 export type Integration = Extract<Entry, {kind: 'integration'}>;
 
