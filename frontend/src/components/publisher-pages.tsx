@@ -21,6 +21,7 @@ import { Badge } from './ui/badge';
 import { createReview } from '@/lib/api';
 import { verticalLabel } from '../../../convex/verticalCatalog';
 import { DeleteSubmissionButton } from './release-controls';
+import { EmailSettings } from './publisher-email-settings';
 import { PublisherRelease } from './publisher-release';
 import { createPublisher, invitePublisher, listPublishers, suspendPublisher, listSubmissions, getPlan, listPublisherVerticals, type Invitation } from '@/lib/workspace-api';
 
@@ -325,6 +326,7 @@ export function PublisherUploadsPage() {
         <h2 className="text-xl font-semibold">Your submissions{across ? ' · All advertisers' : ''}</h2>
         <div className="flex items-center gap-2">
           {!across && <Link to="/client/reviews" className={buttonVariants({ size: 'sm', variant: 'outline', className: 'max-sm:h-9' })}>Review batches</Link>}
+          {!isDemo() && <EmailSettings advertisers={session.portals.map(p => ({ client_id: p.client_id, advertiser: p.display_name }))} />}
           {!isDemo() && <PublisherRelease rows={items} disabled={busy || history.some(q => !q.isSuccess) || catalogs.some(q => !q.isSuccess)} />}
         </div>
         <p className="order-last basis-full text-sm text-muted-foreground">Choose which private results to release. Each advertiser can see only their own results.</p>

@@ -429,3 +429,28 @@ for (const role of ['client','publisher']) {
     }
   });
 }
+
+test('advertiser email links only open the selected reviews and have no public fallback', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const reviews = batchReviews();
+  await openWorkspace(page, 'client', reviews);
+  const token = 'release.' + 'd'.repeat(32);
+  const title = 'Digital Nudge released 1 review on AdChecked';
+  const path = '/client/shared/' + token + '?surface=client';
+  const context = '**/api/client/shared/' + token;
+  await page.route(context, r => r.fulfill({ json: { title, client_ids: ['fixture'] } }));
+  await page.route('**/api/client/fixture/shared/' + token + '/reviews', r => r.fulfill({ json: {
+    client_id: 'fixture', display_name: 'Fixture Insurance', reviews: reviews.slice(-1), unavailable_count: 0,
+  } }));
+  await page.goto(path);
+  await expect(page.getByRole('heading', { name: title }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'green.txt' })).toBeVisible();
+  await expect(page.getByText('red.txt')).toHaveCount(0);
+  await expect(page.locator('a[href^="/share/"]')).toHaveCount(0);
+  if (process.env.OFFERS_PREVIEW) await page.screenshot({ path: 'output/playwright/release-mail-advertiser.png', animations: 'disabled' });
+  await page.route(context, r => r.fulfill({ status: 404, json: { detail: 'This release is unavailable or belongs to another advertiser.' } }));
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Shared review unavailable' })).toBeVisible();
+  await expect(page.getByText('green.txt')).toHaveCount(0);
+  await expect(page.locator('a[href^="/share/"]')).toHaveCount(0);
+});

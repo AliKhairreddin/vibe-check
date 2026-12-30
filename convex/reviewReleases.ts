@@ -136,6 +136,7 @@ export const releasePublisherResults = mutation({
     secret: v.string(), confirmed: v.boolean(),
     groups: v.array(v.object({
       clientId: v.string(), publisherId: v.string(),
+      email: v.optional(v.object({ emailId: v.string(), version: v.number() })),
       items: v.array(v.object({
         jobId: v.string(), vertical: v.string(), version: v.number(),
         result: v.union(v.literal('green'), v.literal('yellow'), v.literal('red')),
@@ -155,7 +156,8 @@ export const releasePublisherResults = mutation({
     const released: string[] = [], skipped: string[] = [];
     const notifications: { jobId: string; batchId?: string; offerIds: string[] }[] = [];
     let organization: string | undefined;
-    for (const {clientId, publisherId, items} of args.groups) {
+    for (const {clientId, publisherId, items, email} of args.groups) {
+      const firstRelease = released.length;
       const member = await ctx.db.query('publishers').withIndex('by_publisher_id', q => q.eq('publisherId', publisherId)).unique();
       if (!clientId || !publisherId || !member || member.status !== 'active' || member.clientId !== clientId ||
           (args.groups.length > 1 && (!member.organizationId || (organization && organization !== member.organizationId))))
@@ -191,6 +193,33 @@ export const releasePublisherResults = mutation({
         await recordRelease(ctx, review, [stat], 'publisher:' + publisherId, now);
         notifications.push({jobId, batchId: review.batchId, offerIds: [clientId]});
         released.push(jobId);
+      }
+      if (email && released.length > firstRelease) {
+        // The recipient snapshot and exact new releases are committed together.
+        // Large selections append to the same server-generated draft across chunks.
+        const prefs = await ctx.db.query('publisherEmailSettings').withIndex('by_publisher_client',
+          q => q.eq('publisherId',publisherId).eq('clientId',clientId)).unique();
+        if (!prefs?.enabled || !prefs.to.length || prefs.version !== email.version)
+          throw new ConvexError('Recipients changed. Reload before continuing.');
+        const draft = await ctx.db.query('releaseEmails').withIndex('by_email_id',q => q.eq('emailId',email.emailId)).unique();
+        if (draft && (draft.clientId !== clientId || draft.publisherId !== publisherId ||
+            draft.status !== 'draft' || draft.publisherResults?.settingsVersion !== prefs.version))
+          throw new ConvexError('Email unavailable');
+        const jobIds = [...(draft?.publisherResults?.jobIds ?? []), ...released.slice(firstRelease)];
+        if (jobIds.length > 1000) throw new ConvexError('Invalid release selection');
+        const name = member.name.replace(/[\r\n]/g,' ').slice(0,100);
+        const content = {
+          publisherResults: { jobIds, settingsVersion: prefs.version },
+          subject: name + ' released ' + jobIds.length + (jobIds.length === 1 ? ' review' : ' reviews') + ' on AdChecked',
+          message: name + ' shared ' + jobIds.length + (jobIds.length === 1 ? ' creative review' : ' creative reviews') +
+            ' with your team. Sign in to AdChecked to see the results and review the creatives.',
+        };
+        if (draft) await ctx.db.patch(draft._id,content);
+        else await ctx.db.insert('releaseEmails', {
+          ...content, emailId: email.emailId, ownerKey: 'publisher:' + publisherId, clientId, publisherId,
+          offerId:clientId, to:prefs.to, cc:prefs.cc, replyTo:prefs.replyTo, signature:'', links:[],
+          status:'draft', createdAt:now, expiresAt:now + 30 * 86400000,
+        });
       }
     }
     if (notifications.length) await queueReleaseNotifications(ctx, notifications);

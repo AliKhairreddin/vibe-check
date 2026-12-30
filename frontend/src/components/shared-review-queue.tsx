@@ -22,7 +22,7 @@ export function SharedReviewQueue() {
     {query.isLoading || (clientIds?.length && !query.error) ? <p>Opening shared creatives…</p> : <>
       <h1 className="text-xl font-semibold">Shared review unavailable</h1>
       <p role="alert" className="text-sm leading-6 text-muted-foreground">{query.error?.message ?? 'Your account does not have access to this advertiser’s workspace. Sign in with the account that received these creatives.'}</p>
-      <a href={`/share/${encodeURIComponent(token)}`} className={buttonVariants({ variant: 'outline' })}>Back to shared preview</a>
+      {!token.startsWith('release.') && <a href={`/share/${encodeURIComponent(token)}`} className={buttonVariants({ variant: 'outline' })}>Back to shared preview</a>}
       <Link to="/client/reviews" className={buttonVariants({ variant: 'ghost' })}>Open your review queue</Link>
     </>}
   </div></ClientPortalFrame>;

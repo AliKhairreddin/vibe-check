@@ -6,6 +6,7 @@ import { requestJson } from '@/lib/api';
 import { selectedControlClassName } from '@/lib/control-styles';
 import type { Submission } from '@/lib/workspace-api';
 import { MAX_BATCH_ITEMS } from '../../../shared/reviewLimits';
+import { RecipientList, useRecipients } from './publisher-email-settings';
 import { Button } from './ui/button';
 import { Checkbox } from './ui/checkbox';
 import { Select } from './ui/select';
@@ -16,7 +17,12 @@ type Color = (typeof colors)[number];
 const labels = { green: 'Green', yellow: 'Yellow', red: 'Red' };
 const dots = { green: 'bg-emerald-500', yellow: 'bg-amber-400', red: 'bg-red-500' };
 type Ready = Row & { result: Color; releaseVersion: number; vertical: string; offer: string };
-type Receipt = { released: string[]; skipped: string[] };
+type Receipt = {
+  released: string[];
+  skipped: string[];
+  partial?: boolean;
+  emails?: { client_id: string; status: string }[];
+};
 
 function eligible(row: Row): row is Ready {
   return (
@@ -84,6 +90,19 @@ function ReleasePreview({ rows, close }: { rows: Row[]; close: () => void }) {
     !blocked.has('creative/' + creative(row));
   const selected = visible.filter(chosen);
   const recipients = new Set(selected.map((row) => row.owner)).size;
+  const [emailTab, setEmailTab] = useState(false);
+  const [settingsError, setSettingsError] = useState('');
+  const mail = useRecipients(
+    groupBy(rows.filter(eligible), (row) => row.owner).map(([client_id, list]) => ({
+      client_id,
+      advertiser: list[0].advertiser,
+    })),
+  );
+  const counts = new Map(groupBy(selected, (row) => row.owner).map(([id, list]) => [id, list.length] as const));
+  const contacts = mail.entries.filter((e) => counts.has(e.id));
+  const enabledCount = contacts.filter((e) => e.enabled).length;
+  const loading = contacts.some((e) => !e.saved && !e.error);
+  const invalid = contacts.some((e) => e.problem);
   const byColor = (list: Ready[], color: Color) => list.filter((row) => row.result === color).length;
   const groups = groupBy(visible, (row) => (byCreative ? creative(row) : row.owner));
   const waiting = scoped.filter((row) => !['complete', 'failed'].includes(row.status)).length;
@@ -140,9 +159,19 @@ function ReleasePreview({ rows, close }: { rows: Row[]; close: () => void }) {
   const release = useMutation({
     retry: false,
     mutationFn: async (approved: Ready[]) => {
+      setSettingsError('');
+      let emails;
+      try {
+        emails = await mail.save([...counts.keys()]);
+      } catch (error) {
+        setEmailTab(true);
+        setSettingsError(error instanceof Error ? error.message : 'Unable to save recipients.');
+        return;
+      }
       const saved: Receipt = { released: [], skipped: [] };
-      for (let start = 0; start < approved.length; start += MAX_BATCH_ITEMS) {
-        const chunk = approved.slice(start, start + MAX_BATCH_ITEMS);
+      const chunkSize = emails.length ? approved.length : MAX_BATCH_ITEMS;
+      for (let start = 0; start < approved.length; start += chunkSize) {
+        const chunk = approved.slice(start, start + chunkSize);
         const items = chunk.map((row) => ({
           client_id: row.owner,
           job_id: row.jobId,
@@ -155,11 +184,13 @@ function ReleasePreview({ rows, close }: { rows: Row[]; close: () => void }) {
           {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ items, confirmed: true }),
+            body: JSON.stringify({ items, confirmed: true, ...(emails.length ? { emails } : {}) }),
           },
         );
         saved.released.push(...response.released);
         saved.skipped.push(...response.skipped);
+        saved.emails = response.emails;
+        saved.partial = response.partial;
         setProgress(saved.released.length);
       }
       return saved;
@@ -204,6 +235,7 @@ function ReleasePreview({ rows, close }: { rows: Row[]; close: () => void }) {
                 {release.error ? (
                   <p role="alert" className="text-sm text-destructive">
                     {progress} releases confirmed. {release.error.message} Check submissions before retrying.
+                    {enabledCount > 0 && ' Check with the advertisers before resending email.'}
                   </p>
                 ) : (
                   <>
@@ -211,14 +243,53 @@ function ReleasePreview({ rows, close }: { rows: Row[]; close: () => void }) {
                       <CheckCircle2 className="size-4 text-emerald-600" />
                       {release.data?.released.length} of {selected.length} reviews released.
                     </p>
-                    {groupBy(selected, (row) => row.owner).map(([id, list]) => (
-                      <div className="flex justify-between gap-3 text-sm" key={id}>
-                        <span>{list[0].advertiser}</span>
-                        <span>
-                          {list.filter((row) => release.data?.released.includes(row.jobId)).length} released
-                        </span>
-                      </div>
-                    ))}
+                    {groupBy(selected, (row) => row.owner).map(([id, list]) => {
+                      const count = list.filter((row) => release.data?.released.includes(row.jobId)).length;
+                      const enabled = contacts.find((e) => e.id === id)?.enabled;
+                      const status = release.data?.emails?.find((e) => e.client_id === id)?.status;
+                      const notice = !enabled
+                        ? 'Email off'
+                        : !count
+                          ? 'No new results'
+                          : status === 'sent'
+                            ? 'Email sent'
+                            : status === 'not_sent'
+                              ? 'Email not sent'
+                              : 'Email unconfirmed';
+                      return (
+                        <div
+                          className="flex items-center justify-between gap-3 rounded-xl border p-3 text-sm"
+                          key={id}
+                        >
+                          <div>
+                            <p className="font-medium wrap-anywhere">{list[0].advertiser}</p>
+                            <p className="text-xs text-muted-foreground">{count} released</p>
+                          </div>
+                          <span
+                            className={
+                              'shrink-0 text-xs font-medium ' +
+                              (!enabled || !count
+                                ? 'text-muted-foreground'
+                                : status === 'sent'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-destructive')
+                            }
+                          >
+                            {notice}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {release.data?.emails?.some((e) => !['sent', 'not_sent'].includes(e.status)) && (
+                      <p role="alert" className="text-sm">
+                        Delivery could not be confirmed. Check with the advertiser before resending.
+                      </p>
+                    )}
+                    {release.data?.partial && (
+                      <p role="alert" className="text-sm text-destructive">
+                        Release interrupted. Check submissions for the remaining results.
+                      </p>
+                    )}
                     {!!release.data?.skipped.length && (
                       <p className="text-sm text-muted-foreground">
                         {release.data.skipped.length} skipped because they changed, were already released or
@@ -270,145 +341,220 @@ function ReleasePreview({ rows, close }: { rows: Row[]; close: () => void }) {
                     })}
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex gap-1 rounded-lg bg-muted/70 p-1">
+                    <div className="flex gap-1 rounded-lg bg-muted/70 p-1 max-sm:w-full max-sm:justify-between">
                       {[false, true].map((files) => (
                         <Button
                           key={String(files)}
-                          variant={byCreative === files ? 'selected' : 'ghost'}
+                          className="max-sm:flex-1 max-sm:px-1"
+                          variant={!emailTab && byCreative === files ? 'selected' : 'ghost'}
                           size="sm"
-                          aria-pressed={byCreative === files}
-                          onClick={() => setByCreative(files)}
+                          aria-pressed={!emailTab && byCreative === files}
+                          onClick={() => {
+                            setEmailTab(false);
+                            setByCreative(files);
+                          }}
                         >
                           {files ? 'By creative' : 'By advertiser'}
                         </Button>
                       ))}
+                      <Button
+                        size="sm"
+                        variant={emailTab ? 'selected' : 'ghost'}
+                        aria-pressed={emailTab}
+                        className="max-sm:flex-1 max-sm:px-1"
+                        onClick={() => setEmailTab(true)}
+                      >
+                        Emails{enabledCount ? ' · ' + enabledCount : ''}
+                      </Button>
                     </div>
-                    <Button size="sm" variant="ghost" disabled={!visible.length} onClick={toggleAll}>
-                      {selected.length && selected.length === visible.length ? 'Clear all' : 'Select all'}
-                    </Button>
+                    {!emailTab && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="max-sm:hidden"
+                        disabled={!visible.length}
+                        onClick={toggleAll}
+                      >
+                        {selected.length && selected.length === visible.length ? 'Clear all' : 'Select all'}
+                      </Button>
+                    )}
                   </div>
                 </fieldset>
                 <div
-                  key={scope + byCreative}
+                  key={scope + byCreative + emailTab}
                   className="min-h-0 flex-1 overflow-y-auto overscroll-contain [@media(max-height:520px)]:shrink-0 [@media(max-height:520px)]:flex-none [@media(max-height:520px)]:overflow-visible px-4 py-3 sm:px-6"
                 >
-                  {waiting > 0 && (
-                    <p className="mb-2 text-xs text-muted-foreground">
-                      {waiting} still processing when opened. Reopen to include new results.
-                    </p>
-                  )}
-                  {!groups.length && (
-                    <p className="py-6 text-center text-sm text-muted-foreground">
-                      {ready.length
-                        ? 'Choose a result color to include.'
-                        : 'No private results are ready for this upload.'}
-                    </p>
-                  )}
-                  <div className="grid min-w-0 gap-2">
-                    {groups.map(([key, list]) => {
-                      const first = list[0];
-                      const name = byCreative ? first.fileName : first.advertiser;
-                      const group = groupKey(first, byCreative);
-                      const inOtherView = (row: Ready) => blocked.has(groupKey(row, !byCreative));
-                      const available = list.filter((row) => !inOtherView(row));
-                      const number = list.filter(chosen).length;
-                      const isOpen = expanded[group] ?? visible.length <= 8;
-                      const detail = [
-                        ...new Set(list.filter(chosen).map((row) => (byCreative ? row.advertiser : row.offer))),
-                      ];
-                      return (
-                        <div className="min-w-0 rounded-xl border" key={key}>
-                          <div className="flex items-center gap-2 px-3">
-                            <Checkbox
-                              aria-label={'Include ' + name}
-                              disabled={busy || !available.length}
-                              checked={number > 0 && number === available.length}
-                              indeterminate={number > 0 && number < available.length}
-                              onChange={(e) => toggleGroup(group, available, e.target.checked)}
-                            />
-                            <button
-                              type="button"
-                              aria-expanded={isOpen}
-                              disabled={busy}
-                              className="flex min-h-14 min-w-0 flex-1 items-center justify-between gap-2 py-2 text-left"
-                              onClick={() => setExpanded({ ...expanded, [group]: !isOpen })}
-                            >
-                              <span className="grid min-w-0 gap-0.5">
-                                <span className="wrap-anywhere text-sm font-semibold">
-                                  {byCreative && first.creativeIndex != null
-                                    ? `${first.creativeIndex + 1}. `
-                                    : ''}
-                                  {name}
-                                </span>
-                                <span className="wrap-anywhere text-xs text-muted-foreground">
-                                  {detail.join(', ') || 'None selected'}
-                                </span>
-                              </span>
-                              <span className="flex shrink-0 items-center gap-2 text-xs tabular-nums">
-                                {number} of {list.length}
-                                <ChevronDown className={`size-4 ${isOpen ? 'rotate-180' : ''}`} />
-                              </span>
-                            </button>
-                          </div>
-                          {isOpen && (
-                            <div className="max-h-60 overflow-y-auto border-t bg-muted/20">
-                              {list.map((row) => (
-                                <label
-                                  key={row.jobId}
-                                  className="flex min-h-12 cursor-pointer items-center gap-2 border-b px-3 py-2 last:border-b-0 sm:pl-10"
+                  {emailTab ? (
+                    contacts.length ? (
+                      <RecipientList entries={contacts} busy={busy} counts={counts} />
+                    ) : (
+                      <p className="py-4 text-center text-sm text-muted-foreground">
+                        Select reviews to choose who gets an email.
+                      </p>
+                    )
+                  ) : (
+                    <>
+                      {waiting > 0 && (
+                        <p className="mb-2 text-xs text-muted-foreground">
+                          {waiting} still processing when opened. Reopen to include new results.
+                        </p>
+                      )}
+                      {!groups.length && (
+                        <p className="py-6 text-center text-sm text-muted-foreground">
+                          {ready.length
+                            ? 'Choose a result color to include.'
+                            : 'No private results are ready for this upload.'}
+                        </p>
+                      )}
+                      <div className="grid min-w-0 gap-2">
+                        {groups.map(([key, list]) => {
+                          const first = list[0];
+                          const contact = !byCreative && contacts.find((e) => e.id === first.owner);
+                          const name = byCreative ? first.fileName : first.advertiser;
+                          const group = groupKey(first, byCreative);
+                          const inOtherView = (row: Ready) => blocked.has(groupKey(row, !byCreative));
+                          const available = list.filter((row) => !inOtherView(row));
+                          const number = list.filter(chosen).length;
+                          const isOpen = expanded[group] ?? visible.length <= 8;
+                          const detail = [
+                            ...new Set(
+                              list.filter(chosen).map((row) => (byCreative ? row.advertiser : row.offer)),
+                            ),
+                          ];
+                          return (
+                            <div className="min-w-0 rounded-xl border" key={key}>
+                              <div className="flex items-center gap-2 px-3">
+                                <Checkbox
+                                  aria-label={'Include ' + name}
+                                  disabled={busy || !available.length}
+                                  checked={number > 0 && number === available.length}
+                                  indeterminate={number > 0 && number < available.length}
+                                  onChange={(e) => toggleGroup(group, available, e.target.checked)}
+                                />
+                                <button
+                                  type="button"
+                                  aria-expanded={isOpen}
+                                  disabled={busy}
+                                  className="flex min-h-14 min-w-0 flex-1 items-center justify-between gap-2 py-2 text-left"
+                                  onClick={() => setExpanded({ ...expanded, [group]: !isOpen })}
                                 >
-                                  <Checkbox
-                                    aria-label={row.fileName + ' · ' + row.advertiser + ' · ' + row.offer}
-                                    checked={chosen(row)}
-                                    disabled={busy || blocked.has(group) || inOtherView(row)}
-                                    onChange={(e) => change([row], e.target.checked)}
-                                  />
-                                  <span className="min-w-0 flex-1 text-sm">
-                                    <span className="block wrap-anywhere">
-                                      {byCreative
-                                        ? row.advertiser
-                                        : (row.creativeIndex != null ? `${row.creativeIndex + 1}. ` : '') +
-                                          row.fileName}
-                                    </span>
-                                    <span className="block wrap-anywhere text-xs text-muted-foreground">
-                                      {row.offer}
-                                      {inOtherView(row)
-                                        ? byCreative
-                                          ? ' · Advertiser excluded'
-                                          : ' · Creative excluded'
+                                  <span className="grid min-w-0 gap-0.5">
+                                    <span className="wrap-anywhere text-sm font-semibold">
+                                      {byCreative && first.creativeIndex != null
+                                        ? `${first.creativeIndex + 1}. `
                                         : ''}
+                                      {name}
                                     </span>
+                                    <span className="wrap-anywhere text-xs text-muted-foreground">
+                                      {detail.join(', ') || 'None selected'}
+                                    </span>
+                                    {contact && (
+                                      <span className="wrap-anywhere text-xs text-muted-foreground">
+                                        {contact.error || (contact.saved && !contact.saved.sending_enabled)
+                                          ? 'Email unavailable'
+                                          : !contact.saved
+                                            ? 'Loading recipients…'
+                                            : contact.enabled
+                                              ? 'Email to ' +
+                                                (contact.value?.to || 'recipient needed') +
+                                                (contact.value?.cc ? ' · CC ' + contact.value.cc : '')
+                                              : 'Email off'}
+                                      </span>
+                                    )}
                                   </span>
-                                  <span className="flex items-center gap-1.5 text-xs">
-                                    <span className={`size-2 rounded-full ${dots[row.result]}`} />
-                                    {labels[row.result]}
+                                  <span className="flex shrink-0 items-center gap-2 text-xs tabular-nums">
+                                    {number} of {list.length}
+                                    <ChevronDown className={`size-4 ${isOpen ? 'rotate-180' : ''}`} />
                                   </span>
-                                </label>
-                              ))}
+                                </button>
+                              </div>
+                              {isOpen && (
+                                <div className="max-h-60 overflow-y-auto border-t bg-muted/20">
+                                  {list.map((row) => (
+                                    <label
+                                      key={row.jobId}
+                                      className="flex min-h-12 cursor-pointer items-center gap-2 border-b px-3 py-2 last:border-b-0 sm:pl-10"
+                                    >
+                                      <Checkbox
+                                        aria-label={row.fileName + ' · ' + row.advertiser + ' · ' + row.offer}
+                                        checked={chosen(row)}
+                                        disabled={busy || blocked.has(group) || inOtherView(row)}
+                                        onChange={(e) => change([row], e.target.checked)}
+                                      />
+                                      <span className="min-w-0 flex-1 text-sm">
+                                        <span className="block wrap-anywhere">
+                                          {byCreative
+                                            ? row.advertiser
+                                            : (row.creativeIndex != null ? `${row.creativeIndex + 1}. ` : '') +
+                                              row.fileName}
+                                        </span>
+                                        <span className="block wrap-anywhere text-xs text-muted-foreground">
+                                          {row.offer}
+                                          {inOtherView(row)
+                                            ? byCreative
+                                              ? ' · Advertiser excluded'
+                                              : ' · Creative excluded'
+                                            : ''}
+                                        </span>
+                                      </span>
+                                      <span className="flex items-center gap-1.5 text-xs">
+                                        <span className={`size-2 rounded-full ${dots[row.result]}`} />
+                                        {labels[row.result]}
+                                      </span>
+                                    </label>
+                                  ))}
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
                 </div>
                 <div className="grid gap-3 border-t px-4 py-4 sm:px-6">
-                  <div aria-live="polite" className="text-sm">
-                    <p className="font-medium">
-                      {selected.length} review{selected.length === 1 ? '' : 's'} for {recipients} advertiser
-                      {recipients === 1 ? '' : 's'}
+                  {settingsError && (
+                    <p role="alert" className="text-xs text-destructive">
+                      {settingsError} No reviews released.
                     </p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      {colors.map((color) => byColor(selected, color) + ' ' + color).join(' · ')}
+                  )}
+                  {!emailTab && invalid && (
+                    <p role="alert" className="text-xs text-destructive">
+                      Check recipients under Emails.
                     </p>
+                  )}
+                  <div className="flex justify-between items-center gap-1">
+                    <div aria-live="polite" className="text-sm">
+                      <p className="font-medium">
+                        {selected.length} review{selected.length === 1 ? '' : 's'} for {recipients} advertiser
+                        {recipients === 1 ? '' : 's'}
+                      </p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        {colors.map((color) => byColor(selected, color) + ' ' + color).join(' · ')}
+                      </p>
+                    </div>
+                    {!emailTab && (
+                      <Button
+                        className="sm:hidden"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy || !visible.length}
+                        onClick={toggleAll}
+                      >
+                        {selected.length && selected.length === visible.length ? 'Clear all' : 'Select all'}
+                      </Button>
+                    )}
                   </div>
                   <div className="flex justify-end gap-2">
                     <Button variant="outline" disabled={busy} onClick={close}>
                       Cancel
                     </Button>
-                    <Button disabled={busy || !selected.length} onClick={() => release.mutate(selected)}>
+                    <Button
+                      disabled={busy || !selected.length || loading || invalid}
+                      onClick={() => release.mutate(selected)}
+                    >
                       {busy ? <LoaderCircle className="animate-spin" /> : <Send />}
-                      {busy ? 'Releasing…' : 'Confirm release'}
+                      {busy ? 'Releasing…' : enabledCount ? 'Release & email ' + enabledCount : 'Confirm release'}
                     </Button>
                   </div>
                 </div>

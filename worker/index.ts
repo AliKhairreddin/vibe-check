@@ -2,7 +2,7 @@ import { handleDemoApi } from './demo';
 import { prepareSignup } from './signup';
 import { hasLocalWork, planPartnerDispatch, type ShardHeartbeat } from "./scaling";
 import { Container } from "@cloudflare/containers";
-import { deliverReleaseEmail, emailRoute } from './release-emails';
+import { deliverPublisherRelease, deliverReleaseEmail, emailRoute } from './release-emails';
 import { fetchReviewRead, recordEdgeRead } from './review-reads';
 import { drainInternalResponse, readInternalJson } from './internal-responses';
 import {
@@ -552,9 +552,11 @@ export default {
       }
       const backendStartedAt = Date.now();
       const releaseEmailRoute = emailRoute(url.pathname);
-      if (releaseEmailRoute === 'send' && request.method === 'POST') {
+      if ((releaseEmailRoute === 'send' || releaseEmailRoute === 'release') && request.method === 'POST') {
         const headers = new Headers(request.headers);
-        headers.set('x-release-email-transport', env.CONVEX_HTTP_SECRET);
+        headers.delete('x-release-email-transport');
+        if (releaseEmailRoute === 'send' || (env.RELEASE_EMAIL_FROM && env.RELEASE_EMAIL))
+          headers.set('x-release-email-transport', env.CONVEX_HTTP_SECRET);
         request = new Request(request, { headers });
       }
       const edgeRead = await fetchReviewRead(request, env);
@@ -568,9 +570,10 @@ export default {
         const data = await response.json() as Record<string, unknown>;
         response = Response.json({ ...data, sender: env.RELEASE_EMAIL_FROM, sending_enabled: Boolean(env.RELEASE_EMAIL_FROM && env.RELEASE_EMAIL) }, { headers: { 'cache-control': 'no-store' } });
       }
-      if (response.ok && releaseEmailRoute === 'send' && request.method === 'POST') {
-        const authorization = await response.json() as { email_id: string; owner_key: string; partner_key_id?: string };
-        const delivery = deliverReleaseEmail(env, authorization);
+      if (response.ok && (releaseEmailRoute === 'send' || releaseEmailRoute === 'release') && request.method === 'POST') {
+        const delivery = releaseEmailRoute === 'release'
+          ? deliverPublisherRelease(env, await response.json<Parameters<typeof deliverPublisherRelease>[1]>())
+          : deliverReleaseEmail(env, await response.json<Parameters<typeof deliverReleaseEmail>[1]>());
         ctx.waitUntil(delivery.then(() => undefined));
         const sent = await delivery;
         for (const name of ['access-control-allow-origin', 'access-control-allow-credentials', 'access-control-expose-headers', 'vary']) {

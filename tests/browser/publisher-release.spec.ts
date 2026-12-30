@@ -13,9 +13,13 @@ const clients = [
 ];
 const id = (client: number, i: number) => (client * 100 + i + 1).toString(16).padStart(32, '0');
 const file = (i: number) => 'Summer rates ' + String(i + 1).padStart(2, '0') + '.mp4';
-type Post = { confirmed: boolean; items: { client_id: string; job_id: string; result: string }[] };
+type Post = {
+  emails?: { client_id: string; version: number }[];
+  confirmed: boolean;
+  items: { client_id: string; job_id: string; result: string }[];
+};
 
-async function setup(page: Page) {
+async function setup(page: Page, recipients = false) {
   const posts: Post[] = [];
   const delivered = new Set<string>();
   await page.route('**/api/client/session', (r) =>
@@ -32,6 +36,22 @@ async function setup(page: Page) {
   await page.route('**/api/client/*/activity', (r) => r.fulfill({ json: {} }));
   for (const [i, c] of clients.entries()) {
     const url = '**/api/client/' + c.client_id;
+    let saved = {
+      enabled: recipients,
+      to: recipients ? ['review@' + c.client_id + '.example'] : [],
+      cc: [] as string[],
+      replyTo: '',
+      version: recipients ? 2 : 0,
+    };
+    await page.route(url + '/release-emails/recipients', (r) => {
+      if (r.request().method() === 'PUT') {
+        const body = r.request().postDataJSON();
+        expect(body.version).toBe(saved.version);
+        saved = { ...body, version: body.version + 1 };
+        return r.fulfill({ json: saved });
+      }
+      return r.fulfill({ json: { ...saved, sender: 'releases@adchecked.com', sending_enabled: true } });
+    });
     await page.route(url + '/verticals', (r) =>
       r.fulfill({ json: [{ name: c.offer, verticalId: 'auto-insurance' }] }),
     );
@@ -67,7 +87,13 @@ async function setup(page: Page) {
     posts.push(body);
     expect(r.request().url()).toContain('/client/' + body.items[0].client_id + '/reviews');
     body.items.forEach((item) => delivered.add(item.job_id));
-    return r.fulfill({ json: { released: body.items.map((item) => item.job_id), skipped: [] } });
+    return r.fulfill({
+      json: {
+        released: body.items.map((item) => item.job_id),
+        skipped: [],
+        emails: body.emails?.map(({ client_id }) => ({ client_id, status: 'sent' })),
+      },
+    });
   });
   await page.goto('/client/uploads?surface=client');
   await page.getByRole('button', { name: 'Select multiple offers' }).click();
@@ -79,7 +105,7 @@ async function capture(page: Page, name: string) {
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(page.viewportSize()!.width);
-  const modal = page.getByRole('alertdialog');
+  const modal = page.locator('[role="alertdialog"],[role="dialog"]');
   await expect(modal).toBeInViewport();
   expect(
     await modal.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1),
@@ -166,4 +192,116 @@ test('a publisher can choose yellow and red only, without including any earlier 
   await expect(modal.getByText('123 reviews for 3 advertisers')).toBeVisible();
   await modal.getByRole('button', { name: 'Cancel' }).click();
   expect(posts).toHaveLength(1);
+});
+
+for (const mode of ['desktop', 'collapsed', 'mobile']) {
+  test('publisher confirms a single release with separate saved recipients · ' + mode, async ({ page }) => {
+    await page.setViewportSize(mode === 'mobile' ? { width: 390, height: 844 } : { width: 1920, height: 1080 });
+    const posts = await setup(page, true);
+    if (mode === 'collapsed') await page.getByRole('button', { name: 'Collapse navigation' }).click();
+    await page.getByRole('button', { name: 'Release results' }).click();
+    const modal = page.getByRole('alertdialog');
+    await expect(modal.getByText('Email to review@kissterra.example')).toBeVisible();
+    await modal.getByRole('button', { name: /Emails/ }).click();
+    await expect(modal.getByRole('switch', { checked: true })).toHaveCount(3);
+    await capture(page, 'mail-' + mode);
+    await modal.getByRole('button', { name: 'Edit Kissterra recipients' }).click();
+    await modal.getByLabel('Kissterra recipients', { exact: true }).fill('ads@kissterra.example');
+    await modal.getByLabel('Kissterra CC').fill('qa@kissterra.example');
+    await capture(page, 'mail-edit-' + mode);
+    expect(posts).toHaveLength(0);
+    await modal.getByRole('button', { name: 'Release & email 3' }).click();
+    await expect(modal.getByText('120 of 120 reviews released.')).toBeVisible();
+    await expect(modal.getByText('Email sent')).toHaveCount(3);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].emails).toEqual(clients.map(({ client_id }, i) => ({ client_id, version: i === 0 ? 3 : 2 })));
+    expect(posts[0].items).toHaveLength(120);
+    await capture(page, 'mail-summary-' + mode);
+  });
+}
+
+test('publisher saves defaults without releasing, disables just email, and excludes an advertiser entirely', async ({
+  page,
+}) => {
+  const posts = await setup(page);
+  await page.getByRole('button', { name: 'Email settings' }).click();
+  const dialog = page.getByRole('dialog');
+  for (const { client_id, display_name } of clients) {
+    await dialog.getByRole('switch', { name: 'Email ' + display_name }).click();
+    await expect(dialog.getByRole('button', { name: 'Save recipients' })).toBeDisabled();
+    await dialog
+      .getByLabel(display_name + ' recipients', { exact: true })
+      .fill('review@' + client_id + '.example');
+    await dialog.getByRole('button', { name: 'Collapse ' + display_name + ' recipients' }).click();
+  }
+  await dialog.getByRole('button', { name: 'Save recipients' }).click();
+  await expect(dialog.getByText('Recipients saved. No email sent.')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.getByRole('button', { name: 'Release results' }).click();
+  const modal = page.getByRole('alertdialog');
+  await modal.getByRole('checkbox', { name: 'Include Smart Financial' }).uncheck();
+  await modal.getByRole('button', { name: 'Emails · 2' }).click();
+  await expect(modal.getByRole('switch', { name: 'Email Smart Financial' })).toHaveCount(0);
+  await modal.getByRole('switch', { name: 'Email Lead Economy' }).click();
+  await modal.getByRole('button', { name: 'Edit Kissterra recipients' }).click();
+  await modal.getByLabel('Kissterra recipients', { exact: true }).fill('invalid');
+  await expect(modal.getByRole('button', { name: 'Release & email 1' })).toBeDisabled();
+  await modal.getByLabel('Kissterra recipients', { exact: true }).fill('legal@kissterra.example');
+  expect(posts).toHaveLength(0);
+  await modal.getByRole('button', { name: 'Release & email 1' }).click();
+  await expect(modal.getByText('75 of 75 reviews released.')).toBeVisible();
+  await expect(modal.getByText('Email off')).toHaveCount(1);
+  expect(posts[0].emails).toEqual([{ client_id: 'kissterra', version: 2 }]);
+  expect(posts[0].items.some((r) => r.client_id === 'smart-financial')).toBe(false);
+  await modal.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Email settings' }).click();
+  await expect(dialog.getByRole('switch', { name: 'Email Lead Economy' })).not.toBeChecked();
+  await expect(dialog.getByRole('switch', { name: 'Email Smart Financial' })).toBeChecked();
+  await expect(dialog.getByText('legal@kissterra.example')).toBeVisible();
+  expect(posts).toHaveLength(1);
+});
+
+test('a recipient conflict prevents release and preserves the selected results', async ({ page }) => {
+  const posts = await setup(page, true);
+  await page.route('**/api/client/kissterra/release-emails/recipients', (r) =>
+    r.request().method() === 'GET'
+      ? r.fallback()
+      : r.fulfill({ status: 409, json: { detail: 'Recipients changed. Reload before continuing.' } }),
+  );
+  await page.getByRole('button', { name: 'Release results' }).click();
+  const modal = page.getByRole('alertdialog');
+  await modal.getByRole('button', { name: /Emails/ }).click();
+  await modal.getByRole('switch', { name: 'Email Kissterra' }).click();
+  await modal.getByRole('button', { name: 'Release & email 2' }).click();
+  await expect(modal.getByRole('alert')).toContainText('Recipients changed');
+  await expect(modal.getByText('120 reviews for 3 advertisers')).toBeVisible();
+  await modal.getByRole('button', { name: 'Cancel' }).click();
+  expect(posts).toHaveLength(0);
+});
+
+test('release summary keeps each delivery status separate on an ambiguous email send', async ({ page }) => {
+  await setup(page, true);
+  let attempts = 0;
+  await page.route('**/api/client/*/reviews/release-results', (r) => {
+    attempts++;
+    const body: Post = r.request().postDataJSON();
+    return r.fulfill({
+      json: {
+        released: body.items.map((row) => row.job_id),
+        skipped: [],
+        emails: body.emails?.map(({ client_id }, i) => ({
+          client_id,
+          status: ['sent', 'uncertain', 'not_sent'][i],
+        })),
+      },
+    });
+  });
+  await page.getByRole('button', { name: 'Release results' }).click();
+  const modal = page.getByRole('alertdialog');
+  await modal.getByRole('button', { name: 'Release & email 3' }).click();
+  await expect(modal.getByText('120 of 120 reviews released.')).toBeVisible();
+  for (const label of ['Email sent', 'Email unconfirmed', 'Email not sent'])
+    await expect(modal.getByText(label, { exact: true })).toHaveCount(1);
+  await expect(modal.getByRole('alert')).toContainText('before resending');
+  expect(attempts).toBe(1);
 });

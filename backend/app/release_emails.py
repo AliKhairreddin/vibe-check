@@ -9,7 +9,7 @@ import secrets
 import uuid
 
 from fastapi import HTTPException, Query, Request
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from .review_pipeline import storage
 from .workspaces import release_scope
@@ -21,7 +21,7 @@ def call(function: str, args: dict, *, mutation: bool = False):
     try:
         return storage._convex_call('mutation' if mutation else 'query', f'releaseEmails:{function}', args)
     except RuntimeError as exc:
-        for message in ('Release every completed creative in each selected batch to this advertiser first',
+        for message in ('Recipients changed. Reload before continuing.', 'Check the email recipients.', 'Release every completed creative in each selected batch to this advertiser first',
                         'Select between 1 and 10 distinct released batches', 'Email unavailable',
                         'Enter valid email addresses and a reply-to address (up to 50 recipients)',
                         'Enter a subject and message within the allowed lengths'):
@@ -70,6 +70,24 @@ class EmailInput(BaseModel):
         return self
 
 
+class RecipientSettings(BaseModel, extra='forbid'):
+    enabled: StrictBool
+    version: int = Field(ge=0)
+    to: list[str] = Field(max_length=50)
+    cc: list[str] = Field(default_factory=list, max_length=49)
+    replyTo: str = Field(default='', max_length=254)
+
+    @model_validator(mode='after')
+    def validate_contacts(self):
+        self.to = EmailInput.normalize_recipients(self.to)
+        self.cc = [item for item in EmailInput.normalize_recipients(self.cc) if item not in self.to]
+        if self.replyTo:
+            self.replyTo = EmailInput.normalize_recipients([self.replyTo])[0]
+        if (self.enabled and not self.to) or len(self.to) + len(self.cc) > 50:
+            raise ValueError('Enter at least one recipient and up to 50 addresses total.')
+        return self
+
+
 class SendInput(BaseModel):
     confirmed: bool = False
 
@@ -83,6 +101,14 @@ def register(app):
             if client_id and offer_id != client_id:
                 raise HTTPException(404, 'Advertiser unavailable.')
         return scope
+
+    @app.get('/api/client/{client_id}/release-emails/recipients')
+    def recipients(client_id: str, request: Request):
+        return call('recipients', scope_for(request, client_id))
+
+    @app.put('/api/client/{client_id}/release-emails/recipients')
+    def save_recipients(client_id: str, payload: RecipientSettings, request: Request):
+        return call('saveRecipients', {**scope_for(request,client_id), **payload.model_dump()}, mutation=True)
 
     @app.get('/api/release-emails/options')
     @app.get('/api/client/{client_id}/release-emails/options')

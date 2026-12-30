@@ -1,10 +1,13 @@
 type Email = {
   emailId: string; subject: string; message: string; signature: string; to: string[]; cc: string[]; replyTo: string;
   partnerApproval?: { jobId: string }; offerId: string;
+  publisherResults?: { jobIds: string[]; settingsVersion: number };
   status: 'draft' | 'sending' | 'sent' | 'uncertain'; links: { label: string; url: string }[];
 };
 
-export function emailRoute(path: string): 'options' | 'send' | null {
+export function emailRoute(path: string): 'options' | 'send' | 'release' | null {
+  if (/^\/api\/client\/[^/]+\/reviews\/release-results$/.test(path)) return 'release';
+  if (/^\/api\/client\/[^/]+\/release-emails\/recipients$/.test(path)) return 'options';
   if (/^\/api\/v1\/reviews\/[a-f0-9]{32}\/approval-email$/.test(path)) return 'send';
   if (/^\/api\/(?:client\/[^/]+\/)?release-emails\/options$/.test(path)) return 'options';
   if (/^\/api\/(?:client\/[^/]+\/)?release-emails\/[a-f0-9]{32}\/send$/.test(path)) return 'send';
@@ -12,7 +15,13 @@ export function emailRoute(path: string): 'options' | 'send' | null {
 }
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
-export function renderReleaseEmail(email: Pick<Email, 'message' | 'signature' | 'links'> & Partial<Pick<Email, 'offerId' | 'partnerApproval'>>) {
+export function renderReleaseEmail(email: Pick<Email, 'message' | 'signature' | 'links'> & Partial<Pick<Email, 'offerId' | 'partnerApproval' | 'publisherResults' | 'emailId'>>) {
+  if (email.publisherResults && email.emailId) {
+    const url = 'https://app.adchecked.com/client/shared/release.' + encodeURIComponent(email.emailId);
+    const note = 'This link requires your advertiser login and expires in 30 days.';
+    return { text: [email.message, url, note].join('\n\n'),
+      html: `<p>${escapeHtml(email.message)}</p><p><a href="${escapeHtml(url)}">View released results</a></p><p>${note}</p>` };
+  }
   if (email.partnerApproval && email.offerId) {
     const url = `https://app.adchecked.com/client/${encodeURIComponent(email.offerId)}/reviews/${encodeURIComponent(email.partnerApproval.jobId)}`;
     return { text: `${email.message}\n\n${url}`, html: `<p>${escapeHtml(email.message)}</p><p><a href="${escapeHtml(url)}">Review creative</a></p>` };
@@ -54,7 +63,7 @@ async function mutation<T>(env: Env, name: string, args: Record<string, unknown>
   const errorMessage = typeof data?.errorMessage === 'string' ? data.errorMessage : undefined;
   // Convex function failures can use a non-2xx status. Preserve known validation
   // messages before turning unexpected failures into a service error.
-  for (const message of ['Partner permission denied', 'Review or offer not found', 'A completed review is required', 'Email unavailable', 'Preview expired. Create a fresh email preview', 'A selected link is no longer available. Create a fresh email preview', 'A selected creative is no longer released']) {
+  for (const message of ['Recipients changed. Reload before continuing.', 'Partner permission denied', 'Review or offer not found', 'A completed review is required', 'Email unavailable', 'Preview expired. Create a fresh email preview', 'A selected link is no longer available. Create a fresh email preview', 'A selected creative is no longer released']) {
     if (data?.errorData === message || errorMessage?.includes(message)) throw new Error(message);
   }
   throw storageFailure(name, args, data?.status === 'error' ? 'function' : 'http', response.status, errorMessage);
@@ -97,4 +106,23 @@ export async function deliverReleaseEmail(env: Env, authorization: { email_id: s
     return Response.json({ email_id: authorization.email_id, status: 'sent', audit_pending: true }, { headers });
   }
   return Response.json({ email_id: authorization.email_id, status: 'sent' }, { headers });
+}
+
+type PublisherDispatch = { client_id: string; email_id: string; owner_key: string };
+export async function deliverPublisherRelease(env: Env, receipt: {
+  released: string[]; skipped: string[]; partial?: boolean; dispatch?: PublisherDispatch[];
+}) {
+  // Do not forward the internal dispatch authorizations to the browser.
+  const { dispatch, ...result } = receipt;
+  const emails = await Promise.all((dispatch ?? []).map(async entry => {
+    try {
+      const sent = await deliverReleaseEmail(env, entry);
+      const response = await sent.json() as { status?: string };
+      return { client_id: entry.client_id, status: sent.ok ? response.status ?? 'uncertain'
+        : sent.status === 409 ? 'not_sent' : 'uncertain' };
+    } catch {
+      return { client_id: entry.client_id, status: 'uncertain' };
+    }
+  }));
+  return Response.json(dispatch ? { ...result, emails } : result, { headers: { 'cache-control':'no-store' } });
 }

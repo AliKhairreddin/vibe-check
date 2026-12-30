@@ -488,11 +488,66 @@ def check_large_release(http, clients, owners):
             path.write_text(json.dumps(rows))
             subprocess.check_call(['./node_modules/.bin/convex','import','--append','--table',name,str(path)])
     path = '/api/client/kissterra/reviews/release-results'
-    response = http.post(path, json=dict(items=selection,confirmed=True))
+    from app import main
+    from unittest.mock import patch
+    emails = []
+    for client in clients:
+        endpoint = f'/api/client/{client}/release-emails/recipients'
+        prefs = http.get(endpoint).raise_for_status().json()
+        assert not prefs['enabled'] and not prefs['to']
+        change = dict(prefs, enabled=True, to=[f'{client}@example.test'])
+        assert http.put(endpoint,json=dict(change,to=['invalid'])).status_code == 422
+        saved = http.put(endpoint,json=change).raise_for_status().json()
+        assert http.put(endpoint,json=change).status_code == 409
+        assert http.get(endpoint).json() == saved
+        emails.append(dict(client_id=client,version=saved['version']))
+    headers = {'x-release-email-transport':storage.CONVEX_HTTP_SECRET}
+    data = dict(items=selection,confirmed=True,emails=emails)
+    assert http.post(path,json=data).status_code == 503
+    invalid = [dict(emails[0],version=10),*emails[1:]]
+    assert http.post(path,json=dict(data,emails=invalid),headers=headers).status_code==409
+    # Split each advertiser over multiple transactions. An outdated yellow
+    # result must be skipped even though the publisher had selected it.
+    stale = dict(selection[0], job_id=uploads[40]['jobId'], version=1, result='yellow')
+    with patch('app.workspaces.MAX_BATCH_ITEMS', 27):
+        response = http.post(path,json=dict(data, items=[*selection,stale]),headers=headers)
     assert response.status_code==200, response.text
-    assert len(response.json()['released'])==120 and not response.json()['skipped']
+    assert len(response.json()['released'])==120 and response.json()['skipped']==[stale['job_id']]
+    assert len(response.json()['dispatch']) == 3
+    assert http.post(path,json=data,headers=headers).json()['dispatch'] == []
+    for entry in response.json()['dispatch']:
+        client = entry['client_id']
+        args = dict(emailId=entry['email_id'],ownerKey=entry['owner_key'],claimId='synthetic', **{'from':'test@example.test'})
+        claim = storage._convex_call('mutation','releaseEmails:claim',args)
+        assigned = {item['job_id'] for item in selection if item['client_id']==client}
+        assert claim['claimed'] and claim['email']['to'] == [f'{client}@example.test']
+        assert set(claim['email']['publisherResults']['jobIds']) == assigned
+        assert not claim['email']['links']
+        assert not storage._convex_call('mutation','releaseEmails:claim',args)['claimed']
+        storage._convex_call('mutation','releaseEmails:finish',dict(emailId=entry['email_id'],claimId='synthetic',status='sent'))
+        token = 'release.' + entry['email_id']
+        context = f'/api/client/shared/{token}'
+        assert http.get(context).status_code==404
+        for viewer in clients:
+            with patch.object(main,'authenticate_client',return_value=dict(role='client',portal_ids=[viewer],username='test')):
+                assert http.get(f'/api/client/{viewer}/release-emails/recipients').status_code==403
+                page = http.get(f'/api/client/{viewer}/shared/{token}/reviews')
+                if viewer != client:
+                    assert page.status_code == http.get(context).status_code == 404
+                else:
+                    assert http.get(context).json()['client_ids']==[client]
+                    assert {row['job_id'] for row in page.raise_for_status().json()['reviews']} == assigned
     for client, count in zip(clients,[40,35,45]):
         saved = http.get(f'/api/client/{client}/submissions').raise_for_status().json()
         matching = [row for row in saved if row.get('submissionSet') == upload_id]
         assert len(matching) == 50 and sum(row['released'] for row in matching) == count
         assert all(row['released'] == (row['result']=='green') for row in matching)
+    # A contact change between release and delivery must prevent a stale draft from sending.
+    yellow = dict(data, items=[dict(stale, version=2)], emails=emails[:1])
+    one = http.post(path,json=yellow,headers=headers).raise_for_status().json()['dispatch'][0]
+    endpoint = f"/api/client/{clients[0]}/release-emails/recipients"
+    prefs = http.get(endpoint).raise_for_status().json()
+    http.put(endpoint, json=dict(prefs, enabled=False)).raise_for_status()
+    with pytest.raises(RuntimeError, match='Recipients changed'):
+        storage._convex_call('mutation','releaseEmails:claim', dict(
+            emailId=one['email_id'], ownerKey=one['owner_key'], claimId='blocked', **{'from':'test@example.test'}))

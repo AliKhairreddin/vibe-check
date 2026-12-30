@@ -649,7 +649,7 @@ function ClientDashboard({ shared }: { shared?: SharedReviewScope }) {
               <p className="hidden text-sm font-medium text-muted-foreground sm:block">Creative decisions</p>
               <h1 className="font-heading wrap-anywhere text-2xl font-semibold tracking-tight sm:text-3xl">{shared ? shared.title : 'Review queue'}</h1>
               <p className="mt-1 text-sm text-muted-foreground">{shared ? 'The creatives from your shared link, ready to review in your workspace.' : session.role === 'publisher' ? 'Check each result, then release a group or selected items to your advertiser.' : 'Track automatic decisions, check the evidence and override a result when needed.'}</p>
-              {shared ? <div className="mt-2 flex flex-wrap items-center gap-3 text-sm"><CreativeDownloadButton token={shared.token} /><Link to="/client/reviews" className="font-medium underline underline-offset-4">Show all creatives</Link><a href={`/share/${encodeURIComponent(shared.token)}`} className="text-muted-foreground underline underline-offset-4">Back to shared preview</a></div> : null}
+              {shared ? <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">{!shared.token.startsWith('release.') && <CreativeDownloadButton token={shared.token} />}<Link to="/client/reviews" className="font-medium underline underline-offset-4">Show all creatives</Link>{!shared.token.startsWith('release.') && <a href={`/share/${encodeURIComponent(shared.token)}`} className="text-muted-foreground underline underline-offset-4">Back to shared preview</a>}</div> : null}
             </div>
             {selectedQuery?.data ? <div className="flex flex-wrap items-center gap-2">
               <MetricBadge label="total" value={total} />

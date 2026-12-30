@@ -13,6 +13,47 @@ function authorize(args: Scope, offerId?: string) {
   return args.publisherId ? `publisher:${args.publisherId}` : 'admin';
 }
 
+const contactScope = {secret: v.string(), clientId: v.string(), publisherId: v.string()};
+const contactFields = {
+  to: v.array(v.string()), cc: v.array(v.string()), replyTo: v.string(), version: v.number(), enabled: v.boolean(),
+};
+
+async function publisherSettings(ctx: QueryCtx, args: {secret:string; clientId:string; publisherId:string}) {
+  authorize(args, args.clientId);
+  const member = await ctx.db.query('publishers').withIndex('by_publisher_id', q => q.eq('publisherId',args.publisherId)).unique();
+  if (!member || member.status !== 'active' || member.clientId !== args.clientId)
+    throw new ConvexError('Email unavailable');
+  return ctx.db.query('publisherEmailSettings').withIndex('by_publisher_client',
+    q => q.eq('publisherId', args.publisherId).eq('clientId', args.clientId)).unique();
+}
+
+export const recipients = query({
+  args: contactScope, returns: v.object(contactFields),
+  handler: async (ctx, args) => {
+    const row = await publisherSettings(ctx,args);
+    if (!row) return {to:[], cc:[], replyTo:'', version:0, enabled:false};
+    const {to, cc, replyTo, version, enabled} = row;
+    return {to, cc, replyTo, version, enabled};
+  },
+});
+
+export const saveRecipients = mutation({
+  args: {...contactScope, ...contactFields}, returns: v.object(contactFields),
+  handler: async (ctx, args) => {
+    const current = await publisherSettings(ctx,args);
+    if ((current?.version ?? 0) !== args.version) throw new ConvexError('Recipients changed. Reload before continuing.');
+    const {to, cc, replyTo, enabled, publisherId, clientId} = args;
+    if (enabled && !to.length || to.length + cc.length > 50 ||
+        [...to,...cc,...(replyTo ? [replyTo] : [])].some(address =>
+          address.length > 254 || !/^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/.test(address)))
+      throw new ConvexError('Check the email recipients.');
+    const fields = {to,cc,replyTo,enabled,version:args.version+1};
+    if (current) await ctx.db.patch(current._id, fields);
+    else await ctx.db.insert('publisherEmailSettings',{...fields,publisherId,clientId});
+    return fields;
+  },
+});
+
 // A batch link contains only this advertiser's evaluated, released results.
 // Refuse partially released batches so the email cannot silently omit creatives.
 async function releasedBatch(ctx: QueryCtx, scope: Scope, offerId: string, batchId: string) {
@@ -154,6 +195,25 @@ export const claim = mutation({
       if (stat.withheld) throw new ConvexError('A selected creative is no longer released');
     }
     if (row.status !== 'draft') return { claimed: false, email };
+    if (row.publisherResults) {
+      if (!row.publisherId || row.clientId !== row.offerId || !row.publisherResults.jobIds.length)
+        throw new ConvexError('Email unavailable');
+      const prefs = await publisherSettings(ctx, {secret:args.secret, publisherId:row.publisherId, clientId:row.offerId});
+      if (!prefs?.enabled || prefs.version !== row.publisherResults.settingsVersion)
+        throw new ConvexError('Recipients changed. Reload before continuing.');
+      const ids = row.publisherResults.jobIds;
+      for (let start = 0; start < ids.length; start += 100) {
+        await Promise.all(ids.slice(start,start+100).map(async jobId => {
+          const stat = await ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id',
+            q => q.eq('jobId', jobId).eq('offerId',row.offerId)).unique();
+          const owner = await ctx.db.query('publisherSubmissions').withIndex('by_client_id_and_job_id',
+            q => q.eq('clientId',row.offerId).eq('jobId',jobId)).unique();
+          if (!stat || stat.withheld || stat.deletedAt !== undefined || stat.status !== 'complete' ||
+              stat.publisherId !== row.publisherId || owner?.publisherId !== row.publisherId || !owner?.countsTowardUsage)
+            throw new ConvexError('A selected creative is no longer released');
+        }));
+      }
+    }
     if (row.expiresAt <= Date.now() || row.createdAt < Date.now() - 86400000) throw new ConvexError('Preview expired. Create a fresh email preview');
     // Recheck share revocation and release state immediately before delivery.
     for (const link of row.links) {

@@ -72,6 +72,10 @@ export default defineSchema({
   lemonmaxxStatusSync: defineTable(statusSyncFields)
     .index('by_partner_id_and_asset_id', ['partnerId', 'assetId'])
     .index('by_state_and_next_attempt_at', ['state', 'nextAttemptAt']),
+  publisherEmailSettings: defineTable({
+    publisherId: v.string(), clientId: v.string(), enabled: v.boolean(), version: v.number(),
+    to: v.array(v.string()), cc: v.array(v.string()), replyTo: v.string(),
+  }).index('by_publisher_client', ['publisherId','clientId']),
   releaseEmails: defineTable(emailFields)
     .index('by_email_id', ['emailId'])
     .index('by_owner_key_and_offer_id', ['ownerKey', 'offerId']),

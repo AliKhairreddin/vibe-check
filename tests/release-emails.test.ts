@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { batches, prepare, claim, finish, recent } from '../convex/releaseEmails.ts';
-import { deliverReleaseEmail, emailRoute, renderReleaseEmail } from '../worker/release-emails.ts';
+import { deliverPublisherRelease, deliverReleaseEmail, emailRoute, renderReleaseEmail } from '../worker/release-emails.ts';
 
 const secret = 'email-test-secret';
 process.env.CONVEX_HTTP_SECRET = secret;
@@ -215,4 +215,58 @@ test('partner approval email directs the advertiser to the signed-in decision pa
   assert.ok(mail.text.includes(url));
   assert.ok(mail.html.includes(`href="${url}"`));
   assert.ok(!mail.text.includes('Anyone with a link'));
+});
+
+test('one publisher release sends private, distinct selections and isolates delivery failures', async () => {
+  assert.equal(emailRoute('/api/client/alpha/reviews/release-results'), 'release');
+  assert.equal(emailRoute('/api/client/alpha/release-emails/recipients'), 'options');
+  const dispatch = ['alpha', 'beta', 'gamma'].map((client_id, i) => ({
+    client_id, email_id: String(i + 1).repeat(32), owner_key: 'publisher:fixture-' + client_id,
+  }));
+  const originalFetch = globalThis.fetch;
+  const statuses = new Map<string, string>();
+  const messages: any[] = [];
+  try {
+    globalThis.fetch = async (_url, init) => {
+      const { path, args } = JSON.parse(init!.body as string);
+      if (path === 'releaseEmails:finish') {
+        statuses.set(args.emailId, args.status);
+        return Response.json({ status: 'success', value: null });
+      }
+      const record = dispatch.find(d => d.email_id === args.emailId && d.owner_key === args.ownerKey)!;
+      const id = record.client_id;
+      const email = {
+        offerId: id, emailId: record.email_id, to: [id + '@example.com'], cc: [id + '-cc@example.com'],
+        replyTo: '', subject: id, message: 'New results for ' + id, links: [], signature: '',
+        publisherResults: { jobIds: ['private-' + id], settingsVersion: 1 }, status: statuses.get(record.email_id) ?? 'draft',
+      };
+      return Response.json({ status: 'success', value: { claimed: email.status === 'draft', email } });
+    };
+    const env = {
+      CONVEX_URL: 'https://example.convex.cloud', CONVEX_HTTP_SECRET: secret, RELEASE_EMAIL_FROM: 'sender@example.com',
+      RELEASE_EMAIL: { send: async (email: any) => {
+        messages.push(email);
+        if (email.subject === 'beta') throw new Error('provider timeout');
+        return { messageId: 'test' };
+      } },
+    } as any;
+    const request = { released: ['a','b','c'], skipped: ['d'], dispatch };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const receipt = await (await deliverPublisherRelease(env, request)).json();
+      assert.deepEqual(receipt, { released: request.released, skipped: request.skipped, emails: dispatch.map(d => ({
+        client_id: d.client_id, status: d.client_id === 'beta' ? 'uncertain' : 'sent',
+      })) });
+      assert.equal(messages.length, 3);
+    }
+    for (const { client_id, email_id } of dispatch) {
+      const email = messages.find(m => m.subject === client_id);
+      assert.deepEqual(email.to, [client_id + '@example.com']);
+      assert.deepEqual(email.cc, [client_id + '-cc@example.com']);
+      for (const body of [email.html, email.text]) {
+        assert.ok(body.includes('https://app.adchecked.com/client/shared/release.' + email_id));
+        assert.ok(!body.includes('private-'));
+        assert.ok(!dispatch.some(d => d.client_id !== client_id && (body.includes(d.client_id) || body.includes(d.email_id))));
+      }
+    }
+  } finally { globalThis.fetch = originalFetch; }
 });

@@ -5,6 +5,7 @@ one-way password/token hashes are persisted; every request rechecks membership.
 """
 from __future__ import annotations
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import logging
@@ -137,8 +138,14 @@ class PublisherResult(BaseModel, extra='forbid'):
     version: int = Field(ge=0)
 
 
+class ReleaseRecipient(BaseModel, extra='forbid'):
+    client_id: str = Field(pattern=r'^[a-z0-9][a-z0-9_-]{0,79}$')
+    version: int = Field(ge=1)
+
+
 class PublisherReleaseInput(BaseModel, extra='forbid'):
-    items: list[PublisherResult] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
+    items: list[PublisherResult] = Field(min_length=1, max_length=10_000)
+    emails: list[ReleaseRecipient] = Field(default_factory=list, max_length=10)
     confirmed: StrictBool
 
 
@@ -154,7 +161,7 @@ def release_call(function: str, args: dict, *, mutation: bool = False):
     try:
         return storage._convex_call('mutation' if mutation else 'query', f'reviewReleases:{function}', args)
     except RuntimeError as exc:
-        for public in ('Publisher access changed. Refresh your offers and try again.', 'Invalid release selection', 'Creative unavailable', 'Batch unavailable', 'Select creatives or a batch', f'Select up to {MAX_BATCH_ITEMS} creatives', 'Wait for the batch to finish processing before release', f'Select between 1 and {MAX_BATCH_ITEMS} completed creatives', 'Only completed creatives can be released', 'Confirm the release before continuing', 'Choose offers that were evaluated for these creatives'):
+        for public in ('Recipients changed. Reload before continuing.', 'Publisher access changed. Refresh your offers and try again.', 'Invalid release selection', 'Creative unavailable', 'Batch unavailable', 'Select creatives or a batch', f'Select up to {MAX_BATCH_ITEMS} creatives', 'Wait for the batch to finish processing before release', f'Select between 1 and {MAX_BATCH_ITEMS} completed creatives', 'Only completed creatives can be released', 'Confirm the release before continuing', 'Choose offers that were evaluated for these creatives'):
             if public in str(exc):
                 raise HTTPException(409, public) from None
         raise HTTPException(503, 'Could not save the release. Please retry.') from None
@@ -408,14 +415,54 @@ def register(app):
             raise HTTPException(409, 'Confirm the release before continuing.')
         if payload.items[0].client_id != client_id or len({item.job_id for item in payload.items}) != len(payload.items):
             raise HTTPException(422, 'Invalid release selection.')
-        groups = {}
-        for item in payload.items:
-            if item.client_id not in groups:
-                context = upload_context(request, item.client_id)
-                groups[item.client_id] = dict(clientId=item.client_id, publisherId=context['publisherId'], items=[])
-            groups[item.client_id]['items'].append(dict(jobId=item.job_id, vertical=item.vertical,
-                                                        version=item.version, result=item.result))
-        return release_call('releasePublisherResults', dict(groups=list(groups.values()), confirmed=True), mutation=True)
+        from . import release_emails
+        counts = Counter(item.client_id for item in payload.items)
+        if not payload.emails and len(payload.items) > MAX_BATCH_ITEMS:
+            raise HTTPException(422, f'Select up to {MAX_BATCH_ITEMS} reviews at a time.')
+        if payload.emails and (len(counts) > 10 or max(counts.values()) > 1000):
+            raise HTTPException(422, 'Select up to 10 advertisers and 1,000 reviews per advertiser when sending emails.')
+        scopes = {client: upload_context(request, client) for client in counts}
+        drafts = {}
+        for recipient in payload.emails:
+            if not storage.CONVEX_HTTP_SECRET or not secrets.compare_digest(
+                    request.headers.get('x-release-email-transport', ''), storage.CONVEX_HTTP_SECRET):
+                raise HTTPException(503, 'Email sending is unavailable. Turn off email to release without sending.')
+            client = recipient.client_id
+            if client in drafts or client not in scopes:
+                raise HTTPException(422, 'Select one email per advertiser with selected reviews.')
+            settings = release_emails.call('recipients', dict(clientId=client, publisherId=scopes[client]['publisherId']))
+            if not settings['enabled'] or recipient.version != settings['version']:
+                raise HTTPException(409, 'Recipients changed. Reload before continuing.')
+            drafts[client] = dict(emailId=uuid.uuid4().hex, version=recipient.version)
+
+        released, skipped, dispatch = [], [], {}
+        response = dict(released=released, skipped=skipped)
+        for start in range(0, len(payload.items), MAX_BATCH_ITEMS):
+            groups = {}
+            for item in payload.items[start:start+MAX_BATCH_ITEMS]:
+                client = item.client_id
+                if client not in groups:
+                    groups[client] = dict(clientId=client, publisherId=scopes[client]['publisherId'], items=[])
+                    if client in drafts:
+                        groups[client]['email'] = drafts[client]
+                groups[client]['items'].append(dict(jobId=item.job_id, vertical=item.vertical,
+                                                    version=item.version, result=item.result))
+            try:
+                saved = release_call('releasePublisherResults', dict(groups=list(groups.values()), confirmed=True), mutation=True)
+            except Exception:
+                if not released:
+                    raise
+                response['partial'] = True
+                break
+            released.extend(saved['released'])
+            skipped.extend(saved['skipped'])
+            for client, group in groups.items():
+                if client in drafts and any(i['jobId'] in saved['released'] for i in group['items']):
+                    dispatch[client] = dict(client_id=client, email_id=drafts[client]['emailId'],
+                                            owner_key='publisher:' + group['publisherId'])
+        if drafts:
+            response['dispatch'] = list(dispatch.values())
+        return response
 
     @app.post('/api/client/{client_id}/reviews/release-selection')
     def publisher_release_selection(client_id: str, payload: ReleaseSelectionInput, request: Request):
@@ -541,9 +588,25 @@ def register(app):
                 raise HTTPException(409, 'The shared selection changed during the download. Refresh the page and try again.')
         return await creative_archive(items, request, review_media_response, revalidate)
 
+    def emailed_results(token, request, client_id=None, offset=None):
+        from .main import authenticate_client
+        session = authenticate_client(request)
+        if session['role'] != 'client' or not re.fullmatch(r'release\.[a-f0-9]{32}', token):
+            raise HTTPException(404, 'Sign in with the advertiser account that received this release.')
+        clients = [c for c in session['portal_ids'] if client_id is None or c == client_id]
+        result = storage._convex_call('query', 'clientReviews:emailedSelection', {
+            'emailId': token[8:], 'clientIds': clients, **({'offset': offset} if offset is not None else {}),
+        })
+        if not result:
+            raise HTTPException(404, 'This release is unavailable or belongs to another advertiser.')
+        return result
+
     @app.get('/api/client/shared/{token}')
     def shared_review_context(token: str, request: Request):
         from .main import authenticate_client, CLIENT_PORTALS
+        if token.startswith('release.'):
+            result = emailed_results(token, request)
+            return {'title': result['title'], 'client_ids': [result['clientId']]}
         session = authenticate_client(request)
         row = active_share(token)
         client_ids = [client_id for client_id in session['portal_ids'] if any(
@@ -555,6 +618,14 @@ def register(app):
     def shared_client_reviews(client_id: str, token: str, request: Request):
         from .main import require_client, get_client_review_detail, public_client_review
         config = require_client(request, client_id)
+        if token.startswith('release.'):
+            first = emailed_results(token, request, client_id, 0)
+            visible = first['reviews']
+            for offset in range(100, int(first['count']), 100):
+                visible.extend(emailed_results(token, request, client_id, offset)['reviews'])
+            return {'client_id': client_id, 'display_name': config['display_name'],
+                    'reviews': [public_client_review(item, advertiser=True) for item in visible],
+                    'unavailable_count': first['count'] - len(visible)}
         row = active_share(token)
         items = [item for item in row['items'] if item['offerId'] == config['offer_id']]
         if not items:
