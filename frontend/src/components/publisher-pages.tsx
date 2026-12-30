@@ -21,6 +21,7 @@ import { Badge } from './ui/badge';
 import { createReview } from '@/lib/api';
 import { verticalLabel } from '../../../convex/verticalCatalog';
 import { DeleteSubmissionButton } from './release-controls';
+import { PublisherRelease } from './publisher-release';
 import { createPublisher, invitePublisher, listPublishers, suspendPublisher, listSubmissions, getPlan, listPublisherVerticals, type Invitation } from '@/lib/workspace-api';
 
 export function InvitationResult({ invitation }: { invitation: Invitation }) {
@@ -132,7 +133,8 @@ export function PublisherUploadsPage() {
     const failedFiles: File[] = [];
     const failedLines: string[] = [];
     const failures: string[] = [];
-    const group = lines && count > 1 ? crypto.randomUUID().replace(/-/g, '') : '';
+    const submissionSet = crypto.randomUUID().replace(/-/g, '');
+    const group = lines && count > 1 ? submissionSet : '';
     let next = 0;
     async function submitOne(index: number) {
       const file = mode === 'creative' ? files[index] : null;
@@ -146,10 +148,9 @@ export function PublisherUploadsPage() {
       else form.set('vertical', targets[0].id);
       form.set(mode === 'page' ? 'landing_page_url' : 'ad_copy', value);
       if (mode === 'headline') form.set('copy_kind', 'headline');
-      if (group) {
-        form.set('upload_group', group);
-        form.set('upload_index', String(index));
-      }
+      form.set('submission_set', submissionSet);
+      form.set('upload_index', String(index));
+      if (group) form.set('upload_group', group);
       if (file) {
         for (const key of ['manual_transcript', 'frame_interval_seconds']) form.set(key, String(shared.get(key) ?? ''));
         form.set('scene_detection', shared.get('scene_detection') === 'on' ? 'true' : 'false');
@@ -322,8 +323,11 @@ export function PublisherUploadsPage() {
     <section className="grid min-w-0 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl font-semibold">Your submissions{across ? ' · All advertisers' : ''}</h2>
-        {!across && <Link to="/client/reviews" className={buttonVariants({ size: 'sm', variant: 'outline', className: 'max-sm:h-9' })}>Review batches</Link>}
-        <p className="order-last basis-full text-sm text-muted-foreground">{across ? 'Open a review to see its results. Release each review only to its advertiser.' : 'Green means ready for release. Yellow needs a closer look. Red means hold and edit. Use the review queue to release a group.'}</p>
+        <div className="flex items-center gap-2">
+          {!across && <Link to="/client/reviews" className={buttonVariants({ size: 'sm', variant: 'outline', className: 'max-sm:h-9' })}>Review batches</Link>}
+          {!isDemo() && <PublisherRelease rows={items} disabled={busy || history.some(q => !q.isSuccess) || catalogs.some(q => !q.isSuccess)} />}
+        </div>
+        <p className="order-last basis-full text-sm text-muted-foreground">Choose which private results to release. Each advertiser can see only their own results.</p>
       </div>
       {history.map((query, i) => query.error && <p key={clients[i]} role="alert" className="text-destructive">{groups[i].advertiser} · {query.error.message}</p>)}
       {history.some(q => q.isLoading) && <p role="status">Loading submissions…</p>}

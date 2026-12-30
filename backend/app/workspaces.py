@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from .review_pipeline import storage
 from .review_pipeline.limits import MAX_BATCH_ITEMS
@@ -129,6 +129,19 @@ class ReleaseSelectionInput(BaseModel):
     batch_id: str | None = None
 
 
+class PublisherResult(BaseModel, extra='forbid'):
+    client_id: str = Field(pattern=r'^[a-z0-9][a-z0-9_-]{0,79}$')
+    job_id: str = Field(pattern=r'^[0-9a-f]{32}$')
+    vertical: str = Field(min_length=1, max_length=160)
+    result: Literal['green', 'yellow', 'red']
+    version: int = Field(ge=0)
+
+
+class PublisherReleaseInput(BaseModel, extra='forbid'):
+    items: list[PublisherResult] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
+    confirmed: StrictBool
+
+
 class ReleaseInput(BaseModel):
     job_ids: list[str] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
     offer_ids: list[str] = Field(min_length=1, max_length=20)
@@ -141,7 +154,7 @@ def release_call(function: str, args: dict, *, mutation: bool = False):
     try:
         return storage._convex_call('mutation' if mutation else 'query', f'reviewReleases:{function}', args)
     except RuntimeError as exc:
-        for public in ('Creative unavailable', 'Batch unavailable', 'Select creatives or a batch', f'Select up to {MAX_BATCH_ITEMS} creatives', 'Wait for the batch to finish processing before release', f'Select between 1 and {MAX_BATCH_ITEMS} completed creatives', 'Only completed creatives can be released', 'Confirm the release before continuing', 'Choose offers that were evaluated for these creatives'):
+        for public in ('Publisher access changed. Refresh your offers and try again.', 'Invalid release selection', 'Creative unavailable', 'Batch unavailable', 'Select creatives or a batch', f'Select up to {MAX_BATCH_ITEMS} creatives', 'Wait for the batch to finish processing before release', f'Select between 1 and {MAX_BATCH_ITEMS} completed creatives', 'Only completed creatives can be released', 'Confirm the release before continuing', 'Choose offers that were evaluated for these creatives'):
             if public in str(exc):
                 raise HTTPException(409, public) from None
         raise HTTPException(503, 'Could not save the release. Please retry.') from None
@@ -175,9 +188,22 @@ def check_upload_owner(context: dict | None, metadata: dict):
         raise HTTPException(404, 'Upload not found.')
 
 
+def tag_submission(context: dict | None, request: Request, submission_set: str, index: int):
+    # Presentation only. The signed login scopes the set across its workspaces.
+    # Job ownership is always checked independently at release.
+    if not context or not isinstance(submission_set, str) or not submission_set:
+        return
+    if not re.fullmatch(r'[0-9a-f]{32}', submission_set) or not 0 <= index < MAX_BATCH_ITEMS:
+        raise HTTPException(400, 'Invalid upload group.')
+    from .main import authenticate_client
+    owner = authenticate_client(request)['publisher_id']
+    context.update(submissionSet=uuid.uuid5(uuid.NAMESPACE_URL, f'{owner}:{submission_set}').hex,
+                   creativeIndex=index)
+
+
 def claim_submission(context: dict | None, job_id: str):
     if context:
-        args = {k: context[k] for k in ('clientId', 'publisherId', 'verticalId', 'uploadGroup', 'uploadIndex') if k in context}
+        args = {k: context[k] for k in ('clientId', 'publisherId', 'verticalId', 'uploadGroup', 'uploadIndex', 'submissionSet', 'creativeIndex') if k in context}
         call('claimSubmission', {**args, 'jobId': job_id}, mutation=True)
 
 
@@ -375,6 +401,21 @@ def register(app):
     @app.post('/api/reviews/release')
     def admin_release(payload: ReleaseInput, request: Request):
         return release_creatives(payload, request)
+
+    @app.post('/api/client/{client_id}/reviews/release-results')
+    def publisher_release_results(client_id: str, payload: PublisherReleaseInput, request: Request):
+        if not payload.confirmed:
+            raise HTTPException(409, 'Confirm the release before continuing.')
+        if payload.items[0].client_id != client_id or len({item.job_id for item in payload.items}) != len(payload.items):
+            raise HTTPException(422, 'Invalid release selection.')
+        groups = {}
+        for item in payload.items:
+            if item.client_id not in groups:
+                context = upload_context(request, item.client_id)
+                groups[item.client_id] = dict(clientId=item.client_id, publisherId=context['publisherId'], items=[])
+            groups[item.client_id]['items'].append(dict(jobId=item.job_id, vertical=item.vertical,
+                                                        version=item.version, result=item.result))
+        return release_call('releasePublisherResults', dict(groups=list(groups.values()), confirmed=True), mutation=True)
 
     @app.post('/api/client/{client_id}/reviews/release-selection')
     def publisher_release_selection(client_id: str, payload: ReleaseSelectionInput, request: Request):

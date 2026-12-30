@@ -7,6 +7,9 @@ import { advertiserDecisionFields, publicResultStatus } from "./apiPartners.ts";
 import { decisionFields, recordAdvertiserDecision } from "./clientReviews.ts";
 import { syncReviewOfferStats } from "./reviews.ts";
 import { queueReleaseNotifications } from './telegramMilestones.ts';
+import { canSubmit } from './offerRoutes.ts';
+import { selectedVertical } from './verticals.ts';
+import { requireBillingAccess } from './billing.ts';
 
 const scopeArgs = {
   secret: v.string(),
@@ -105,22 +108,95 @@ async function releaseCreatives(ctx: MutationCtx, args: Scope & {
   for (const [index, review] of reviews.entries()) {
     const additions = eligible[index].filter(row => row.withheld && offerIds.includes(row.offerId)).map(row => row.offerId);
     if (!additions.length) continue;
-    const releasedOfferIds = [...new Set([...(review.releasedOfferIds ?? review.offerIds ?? []), ...additions])];
-    const patch = { releasedOfferIds, releasedAt: review.releasedAt ?? now, updatedAt: now };
-    await ctx.db.patch(review._id, patch);
-    for (const stat of eligible[index]) {
-      if (additions.includes(stat.offerId)) {
-        await ctx.db.patch(stat._id, { withheld: undefined, updatedAt: now });
-        await enqueueCheck(ctx, stat, args.publisherId ? 'publisher:' + args.publisherId : args.releasedBy, now);
-      }
-    }
-    await ctx.db.insert("reviewReleaseEvents", { jobId: review.jobId, offerIds: additions, releasedBy: args.publisherId ? `publisher:${args.publisherId}` : args.releasedBy, createdAt: now });
+    await recordRelease(ctx, review, eligible[index].filter(stat => additions.includes(stat.offerId)),
+      args.publisherId ? 'publisher:' + args.publisherId : args.releasedBy, now);
     notifications.push({ jobId: review.jobId, batchId: review.batchId, offerIds: additions });
     released += additions.length;
   }
   await queueReleaseNotifications(ctx, notifications);
   return { released, offer_ids: offerIds };
 }
+
+async function recordRelease(ctx: MutationCtx, review: Doc<'reviews'>, stats: Doc<'reviewOfferStats'>[],
+  releasedBy: string, now: number) {
+  const additions = stats.map(stat => stat.offerId);
+  const releasedOfferIds = [...new Set([...(review.releasedOfferIds ?? review.offerIds ?? []), ...additions])];
+  await ctx.db.patch(review._id, { releasedOfferIds, releasedAt: review.releasedAt ?? now, updatedAt: now });
+  for (const stat of stats) {
+    await ctx.db.patch(stat._id, { withheld: undefined, updatedAt: now });
+    await enqueueCheck(ctx, stat, releasedBy, now);
+  }
+  await ctx.db.insert('reviewReleaseEvents', { jobId: review.jobId, offerIds: additions, releasedBy, createdAt: now });
+}
+
+// One explicit review/advertiser pair per selection. Never expand a job list into
+// all its possible recipients, or include newly completed jobs after confirmation.
+export const releasePublisherResults = mutation({
+  args: {
+    secret: v.string(), confirmed: v.boolean(),
+    groups: v.array(v.object({
+      clientId: v.string(), publisherId: v.string(),
+      items: v.array(v.object({
+        jobId: v.string(), vertical: v.string(), version: v.number(),
+        result: v.union(v.literal('green'), v.literal('yellow'), v.literal('red')),
+      })),
+    })),
+  },
+  returns: v.object({ released: v.array(v.string()), skipped: v.array(v.string()) }),
+  handler: async (ctx, args) => {
+    authorize({secret: args.secret});
+    if (!args.confirmed) throw new ConvexError('Confirm the release before continuing');
+    const jobs = args.groups.flatMap(group => group.items.map(item => item.jobId));
+    if (!jobs.length || jobs.length > MAX_BATCH_ITEMS || new Set(jobs).size !== jobs.length ||
+        args.groups.some(group => !group.items.length) ||
+        new Set(args.groups.map(group => group.clientId)).size !== args.groups.length)
+      throw new ConvexError('Invalid release selection');
+    const now = Date.now();
+    const released: string[] = [], skipped: string[] = [];
+    const notifications: { jobId: string; batchId?: string; offerIds: string[] }[] = [];
+    let organization: string | undefined;
+    for (const {clientId, publisherId, items} of args.groups) {
+      const member = await ctx.db.query('publishers').withIndex('by_publisher_id', q => q.eq('publisherId', publisherId)).unique();
+      if (!clientId || !publisherId || !member || member.status !== 'active' || member.clientId !== clientId ||
+          (args.groups.length > 1 && (!member.organizationId || (organization && organization !== member.organizationId))))
+        throw new ConvexError('Publisher access changed. Refresh your offers and try again.');
+      organization = member.organizationId;
+      await requireBillingAccess(ctx, clientId);
+      const active = new Map<string, boolean>();
+      for (const item of items) {
+        const {jobId, vertical} = item;
+        const owner = await ctx.db.query('publisherSubmissions').withIndex('by_client_id_and_job_id',
+          q => q.eq('clientId', clientId).eq('jobId', jobId)).unique();
+        if (owner && (owner.publisherId !== publisherId || !owner.countsTowardUsage))
+          throw new ConvexError('Creative unavailable');
+        const stat = await ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id',
+          q => q.eq('jobId', jobId).eq('offerId', clientId)).unique();
+        const color = stat?.resultStatus === 'amber' || stat?.resultStatus === 'orange' ? 'yellow' : stat?.resultStatus;
+        if (!owner || !stat?.withheld || stat.status !== 'complete' || stat.deletedAt !== undefined ||
+            stat.publisherId !== publisherId || stat.updatedAt !== item.version || color !== item.result ||
+            stat.vertical !== vertical) {
+          skipped.push(jobId);
+          continue;
+        }
+        if (!active.has(vertical)) active.set(vertical, await canSubmit(ctx, clientId, vertical, publisherId) &&
+          !!(await selectedVertical(ctx, clientId, vertical))?.enabled);
+        const review = await ctx.db.query('reviews').withIndex('by_job_id', q => q.eq('jobId', jobId)).unique();
+        if (!active.get(vertical) || !review || review.deletedAt !== undefined || !review.reportReady ||
+            review.status !== 'complete' || review.blockedReleaseOfferIds?.includes(clientId) ||
+            !review.releasedOfferIds || review.releasedOfferIds.includes(clientId) ||
+            !review.offerIds?.includes(clientId) || review.vertical && review.vertical !== vertical) {
+          skipped.push(jobId);
+          continue;
+        }
+        await recordRelease(ctx, review, [stat], 'publisher:' + publisherId, now);
+        notifications.push({jobId, batchId: review.batchId, offerIds: [clientId]});
+        released.push(jobId);
+      }
+    }
+    if (notifications.length) await queueReleaseNotifications(ctx, notifications);
+    return { released, skipped };
+  },
+});
 
 // One-time operator repair requested for the September 8 SmartFinancial auto upload.
 // Internal only: the publisher release API is additive and cannot recall a release.

@@ -104,7 +104,7 @@ async def dispatch(checks, context, first_id, media_path, media_kind, file_name,
     owners = [None] * len(ids)
     if context:
         owners = [dict(clientId=meta.primary_offer_id, publisherId=meta.publisher_id) for _, meta in checks]
-        args = {k: context[k] for k in ('clientId', 'publisherId', 'uploadGroup', 'uploadIndex') if k in context}
+        args = {k: context[k] for k in ('clientId', 'publisherId', 'uploadGroup', 'uploadIndex', 'submissionSet', 'creativeIndex') if k in context}
         args['checks'] = []
         for job_id, (_, meta), owner in zip(ids, checks, owners):
             check = {'jobId': job_id, 'verticalId': meta.vertical}

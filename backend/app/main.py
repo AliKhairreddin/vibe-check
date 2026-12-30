@@ -3124,8 +3124,10 @@ async def run_saved_review_automation(automation_id:str, request:Request):
 @app.post('/api/reviews', response_model=JobRecord)
 async def create_review(request:Request, creative:UploadFile|None=File(None), video:UploadFile|None=File(None), ad_copy:str=Form(''), policy_text:str=Form(''), notes:str=Form(''), manual_transcript:str=Form(''), model:str=Form(''), frame_interval_seconds:float=Form(1.0), scene_detection:bool=Form(False), batch_id:str=Form(''), batch_item_id:str=Form(''), offer_ids:str=Form(''), vertical:str=Form(''),
                         copy_kind:str=Form('ad_copy'), landing_page_url:str=Form(''),
-                        upload_group:str=Form(''), upload_index:int=Form(0), offer_checks:str=Form('')):
+                        upload_group:str=Form(''), upload_index:int=Form(0), offer_checks:str=Form(''),
+                        submission_set:str=Form('')):
     context=workspaces.upload_context(request)
+    workspaces.tag_submission(context, request, submission_set, upload_index)
     landing_page_url = landing_page_url.strip()
     if context and upload_group and (landing_page_url or copy_kind == 'headline'):
         if not re.fullmatch(r'[0-9a-f]{32}', upload_group) or not 0 <= upload_index < MAX_BATCH_ITEMS:
@@ -3740,8 +3742,11 @@ async def complete_chunked_upload(
     offer_ids: str = Form(''),
     vertical: str = Form(''),
     offer_checks: str = Form(''),
+    submission_set: str = Form(''),
+    upload_index: int = Form(0),
 ):
     context=workspaces.upload_context(request)
+    workspaces.tag_submission(context, request, submission_set, upload_index)
     upload_dir, metadata = read_upload_metadata(upload_id)
     workspaces.check_upload_owner(context, metadata)
     if context:

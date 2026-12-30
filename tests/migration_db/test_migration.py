@@ -343,7 +343,7 @@ def check_comparison(call, first, second):
                 assert not m.model and not m.policy_text and m.primary_offer_id=='kissterra'
             cross = ['kissterra', 'lead-economy', 'smart-financial']
             destinations = [dict(id='auto-insurance', client_id=c) for c in cross]
-            body = dict(offer_checks=json.dumps(destinations))
+            body = dict(offer_checks=json.dumps(destinations),submission_set='e'*32,upload_index='1')
             endpoint = '/api/client/kissterra'
             # A login for only one advertiser cannot expand its own scope.
             assert http.post(endpoint+'/reviews', data=dict(**body, ad_copy='Copy')).status_code == 404
@@ -377,6 +377,7 @@ def check_comparison(call, first, second):
                         owner = call('query','workspaces:getSubmission',dict(clientId=workspace,jobId=j))
                         if c == workspace:
                             assert owner['publisherId'] == seen[j].publisher_id
+                            assert owner['creativeIndex'] == 1 and owner['submissionSet']
                         else:
                             assert owner is None
             check_owners(result)
@@ -399,6 +400,49 @@ def check_comparison(call, first, second):
             assert chunk.json() == http.post(url+'/complete',data=body).json()
             assert usage() == [n+2 for n in before] and len(seen) == 14
 
+            def collect(client_id):
+                return http.get(f'/api/client/{client_id}/submissions').raise_for_status().json()
+
+            def release(selection, confirmed=True):
+                return http.post(endpoint+'/reviews/release-results', json=dict(items=selection, confirmed=confirmed))
+
+            preview = []
+            upload_sets = set()
+            for check, color in zip(result.json()['checks'], ['green', 'yellow', 'red']):
+                c, job = check['client_id'], check['review']['job_id']
+                report = dict(offer_id=c, overall_status=color, summary='Test', findings=[])
+                storage.set_report(job, dict(**report, primary_offer_id=c, schema_version=2, offer_results=[report]))
+                storage.set_status(job, JobStatus.complete, 100, 'Complete')
+                row = next(r for r in collect(c) if r['jobId'] == job)
+                upload_sets.add(row['submissionSet'])
+                assert row['result'] == color and not row['released']
+                preview.append(dict(client_id=c, job_id=job, vertical=row['vertical'], result=color, version=row['releaseVersion']))
+            assert len(upload_sets) == 1
+            assert release(preview,False).status_code == 409
+            assert release(preview,'true').status_code == 422
+            assert release([preview[0],preview[0]]).status_code == 422
+            assert release([dict(preview[0],publisher_id='forged')]).status_code == 422
+            with patch.object(main,'authenticate_client',return_value=dict(role='publisher',
+                       publisher_id=publisher,portal_ids=[client],username='test')):
+                assert release(preview).status_code == 404
+            stale = [dict(preview[0],version=0),dict(preview[1],result='green'),dict(preview[2],vertical='home-insurance')]
+            assert len(release(stale).raise_for_status().json()['skipped']) == 3
+            assert not any(storage.get_client_review_detail(p['client_id'],p['client_id'],p['job_id']) for p in preview)
+            chosen = [preview[0],preview[2]]
+            saved = release(chosen).raise_for_status().json()
+            assert saved['released'] == [p['job_id'] for p in chosen] and not saved['skipped']
+            assert release(chosen).raise_for_status().json() == dict(released=[],skipped=saved['released'])
+            for i,p in enumerate(preview):
+                c,job = p['client_id'], p['job_id']
+                after = next(r for r in collect(c) if r['jobId']==job)
+                assert after['released'] == (i!=1)
+                assert ('releaseVersion' in after) == (i==1)
+                assert bool(storage.get_client_review_detail(c,c,job)) == (i!=1)
+                assert not any(storage.get_client_review_detail(other,other,job) for other in cross if other!=c)
+            yellow = http.post('/api/client/lead-economy/reviews/release-results',json=dict(items=[preview[1]],confirmed=True))
+            assert yellow.raise_for_status().json()['released'] == [preview[1]['job_id']]
+            check_large_release(http, cross, linked['publisher_ids'])
+
         # Two different outcomes on one asset must have distinct retrieval URLs
         # even after a later submission has reused its external asset ID.
         for row, color in zip(direct['assets'], ['green', 'red']):
@@ -416,3 +460,39 @@ def check_comparison(call, first, second):
         status=http.get(direct['status_url']).json()
         assert [r['color'] for r in status['assets']]==['green','red']
         assert status['counts']['completed']==2
+
+
+def check_large_release(http, clients, owners):
+    import json
+    import tempfile
+    import uuid
+    assert urlsplit(storage.CONVEX_URL).hostname == '127.0.0.1'
+    reviews, stats, uploads, selection = [], [], [], []
+    upload_id = uuid.uuid4().hex
+    for client, green, yellow in zip(clients, [40, 35, 45], [7, 10, 3]):
+        for i in range(50):
+            job = uuid.uuid4().hex
+            color = 'green' if i < green else 'yellow' if i < green+yellow else 'red'
+            item = dict(jobId=job, status='complete', fileName=f'{i}.mp4', vertical='auto-insurance',
+                        createdAt=1, updatedAt=2, progress=100, message='Ready')
+            reviews.append(dict(**item, reportReady=True, offerIds=[client], releasedOfferIds=[]))
+            stats.append(dict(**item, offerId=client, publisherId=owners[client], hasCreative=True,
+                              resultStatus=color, withheld=True))
+            uploads.append(dict(jobId=job,clientId=client,publisherId=owners[client],countsTowardUsage=True,
+                                createdAt=1,submissionSet=upload_id,creativeIndex=i))
+            if color == 'green':
+                selection.append(dict(job_id=job,client_id=client,vertical='auto-insurance',result=color,version=2))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, rows in [('reviews',reviews),('reviewOfferStats',stats),('publisherSubmissions',uploads)]:
+            path = Path(tmp) / f'{name}.json'
+            path.write_text(json.dumps(rows))
+            subprocess.check_call(['./node_modules/.bin/convex','import','--append','--table',name,str(path)])
+    path = '/api/client/kissterra/reviews/release-results'
+    response = http.post(path, json=dict(items=selection,confirmed=True))
+    assert response.status_code==200, response.text
+    assert len(response.json()['released'])==120 and not response.json()['skipped']
+    for client, count in zip(clients,[40,35,45]):
+        saved = http.get(f'/api/client/{client}/submissions').raise_for_status().json()
+        matching = [row for row in saved if row.get('submissionSet') == upload_id]
+        assert len(matching) == 50 and sum(row['released'] for row in matching) == count
+        assert all(row['released'] == (row['result']=='green') for row in matching)

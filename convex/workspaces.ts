@@ -111,6 +111,7 @@ export const suspendPublisher = mutation({
   },
 });
 const reservation = { ...secret, clientId: v.string(), publisherId: v.string(),
+  submissionSet: v.optional(v.string()), creativeIndex: v.optional(v.number()),
   uploadGroup: v.optional(v.string()), uploadIndex: v.optional(v.number()) };
 
 export const claimSubmission = mutation({
@@ -159,7 +160,7 @@ export const claimComparison = mutation({
 // One transaction for the whole creative. A revoked grant or a full plan cannot
 // leave the publisher with a partial reservation.
 async function reserve(ctx: MutationCtx, args: {secret:string; clientId:string; publisherId:string;
-  uploadGroup?: string; uploadIndex?:number}, checks: {jobId:string; verticalId?:string}[], acrossAdvertisers = false) {
+  submissionSet?: string; creativeIndex?: number; uploadGroup?: string; uploadIndex?:number}, checks: {jobId:string; verticalId?:string}[], acrossAdvertisers = false) {
     authorize(args.secret);
     const pending: string[] = [];
     for (const {verticalId, jobId} of checks) {
@@ -190,6 +191,7 @@ async function reserve(ctx: MutationCtx, args: {secret:string; clientId:string; 
       await log(ctx, { actor: row.username, source: 'dashboard', advertiser: args.clientId, publisher: args.publisherId,
         action: 'Reserved submission', target: jobId, status: 202 });
       await ctx.db.insert('publisherSubmissions', { clientId: args.clientId, publisherId: args.publisherId, jobId,
+        ...(args.submissionSet ? { submissionSet: args.submissionSet, creativeIndex: args.creativeIndex } : {}),
         ...(args.uploadGroup ? { uploadGroup: args.uploadGroup, uploadIndex: args.uploadIndex } : {}),
         createdAt: Date.now(), countsTowardUsage: true });
     }
@@ -223,8 +225,14 @@ export const listSubmissions = query({
     return (await Promise.all(rows.filter(row => row.clientId === args.clientId).map(async row => {
       const review = await ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id', q => q.eq('jobId', row.jobId).eq('offerId', args.clientId)).unique();
       if (review?.deletedAt !== undefined || ((!review || review.withheld) && args.previewPublisherId !== row.publisherId)) return null;
+      const ownUpload = args.previewPublisherId === row.publisherId && row.countsTowardUsage === true;
       return { released: Boolean(review && !review.withheld),
-        ...(review?.resultStatus && review.status === 'complete' ? { result: review.resultStatus } : {}),
+        ...(ownUpload && row.submissionSet ? { submissionSet: row.submissionSet, creativeIndex: row.creativeIndex } : {}),
+        ...(ownUpload && review?.withheld && review.resultStatus && review.status === 'complete'
+          ? { releaseVersion: review.updatedAt } : {}),
+        ...(review?.resultStatus && review.status === 'complete' ? {
+          result: ['amber', 'orange'].includes(review.resultStatus) ? 'yellow' : review.resultStatus,
+        } : {}),
         ...(row.uploadGroup ? { uploadGroup: row.uploadGroup, uploadIndex: row.uploadIndex } : {}),
         jobId: row.jobId, publisherId: row.publisherId, vertical: review?.vertical ?? 'auto-insurance', createdAt: row.createdAt, fileName: review?.fileName ?? 'Preparing submission', status: review?.status ?? 'queued', progress: review?.progress ?? (review?.status === 'complete' ? 100 : 0), message: review?.message ?? (review?.status === 'complete' ? 'Review complete' : review?.status === 'failed' ? 'Review failed' : 'Preparing submission') };
     }))).filter(Boolean);

@@ -84,6 +84,7 @@ export default defineSchema({
   }).index('by_publisher_id', ['publisherId']).index('by_client_id', ['clientId'])
     .index('by_username', ['username']).index('by_invite_hash', ['inviteHash']).index('by_organization_id', ['organizationId']),
   publisherSubmissions: defineTable({
+    submissionSet: v.optional(v.string()), creativeIndex: v.optional(v.number()),
     uploadGroup: v.optional(v.string()), uploadIndex: v.optional(v.number()),
     jobId: v.string(), clientId: v.string(), publisherId: v.string(), createdAt: v.number(), countsTowardUsage: v.optional(v.boolean()),
   }).index('by_job_id', ['jobId']).index('by_client_id_and_job_id', ['clientId', 'jobId']).index('by_client_id', ['clientId'])
