@@ -359,6 +359,7 @@ class ReviewHistoryPage(BaseModel):
 
 class ReviewTarget(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    client_id: str | None = Field(None, pattern=r'^[a-z0-9][a-z0-9_-]{0,79}$')
     id: str = Field(min_length=1, max_length=160)
     batch_id: str | None = Field(None, pattern='^[0-9a-f]{32}$')
     batch_item_id: str | None = Field(None, pattern='^[0-9a-f]{32}$')

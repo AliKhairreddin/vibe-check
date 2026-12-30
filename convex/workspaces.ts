@@ -119,20 +119,47 @@ export const claimSubmission = mutation({
 });
 
 export const claimComparison = mutation({
-  args: { ...reservation, checks: v.array(v.object({jobId: v.string(), verticalId: v.string()})) },
+  args: { ...reservation, checks: v.array(v.object({
+    jobId: v.string(), verticalId: v.string(), clientId: v.optional(v.string()),
+    publisherId: v.optional(v.string()), uploadGroup: v.optional(v.string()),
+  })) },
   returns: v.null(),
-  handler: (ctx, args) => {
+  handler: async (ctx, args) => {
+    authorize(args.secret);
     const n = args.checks.length;
-    if (n < 2 || n > 10 || new Set(args.checks.map(c => c.verticalId)).size !== n ||
+    const destinations = args.checks.map(c => JSON.stringify([c.clientId ?? args.clientId, c.verticalId]));
+    if (n < 2 || n > 10 || new Set(destinations).size !== n ||
         new Set(args.checks.map(c => c.jobId)).size !== n) throw new ConvexError('Invalid offer selection');
-    return reserve(ctx, args, args.checks);
+    const groups = new Map<string, { publisherId: string; uploadGroup?: string; checks: typeof args.checks }>();
+    for (const check of args.checks) {
+      const clientId = check.clientId ?? args.clientId;
+      const publisherId = check.publisherId ?? args.publisherId;
+      const uploadGroup = clientId === args.clientId ? args.uploadGroup : check.uploadGroup;
+      const group = groups.get(clientId) ?? { publisherId, uploadGroup, checks: [] };
+      if ((!groups.size && clientId !== args.clientId) ||
+          (clientId === args.clientId && publisherId !== args.publisherId) ||
+          group.publisherId !== publisherId || group.uploadGroup !== uploadGroup)
+        throw new ConvexError('Invalid offer selection');
+      group.checks.push(check);
+      groups.set(clientId, group);
+    }
+    const origin = groups.size > 1 ? await publisher(ctx, args.publisherId) : null;
+    for (const [clientId, group] of groups) {
+      if (clientId !== args.clientId) {
+        const member = await publisher(ctx, group.publisherId);
+        if (!origin?.organizationId || origin.organizationId !== member?.organizationId)
+          throw new ConvexError('Publisher access changed. Refresh your offers and try again.');
+      }
+      await reserve(ctx, { ...args, clientId, publisherId: group.publisherId, uploadGroup: group.uploadGroup }, group.checks, groups.size > 1);
+    }
+    return null;
   },
 });
 
 // One transaction for the whole creative. A revoked grant or a full plan cannot
 // leave the publisher with a partial reservation.
 async function reserve(ctx: MutationCtx, args: {secret:string; clientId:string; publisherId:string;
-  uploadGroup?: string; uploadIndex?:number}, checks: {jobId:string; verticalId?:string}[]) {
+  uploadGroup?: string; uploadIndex?:number}, checks: {jobId:string; verticalId?:string}[], acrossAdvertisers = false) {
     authorize(args.secret);
     const pending: string[] = [];
     for (const {verticalId, jobId} of checks) {
@@ -147,15 +174,18 @@ async function reserve(ctx: MutationCtx, args: {secret:string; clientId:string; 
     }
     await requireBillingAccess(ctx, args.clientId);
     const row = await publisher(ctx, args.publisherId);
-    if (!row || row.clientId !== args.clientId || row.status !== 'active') throw new Error('Publisher unavailable');
+    if (!row || row.clientId !== args.clientId || row.status !== 'active')
+      throw new ConvexError('Publisher access changed. Refresh your offers and try again.');
     for (const {jobId} of checks) await projectSubmissionOwner(ctx, args.clientId, jobId, args.publisherId);
     if (!pending.length) return null;
     const limits = await plan(ctx, args.clientId);
     const date = new Date();
     const monthStart = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
     const count = await ctx.db.query('publisherSubmissions').withIndex('by_client_id_and_counts_toward_usage_and_created_at', q => q.eq('clientId', args.clientId).eq('countsTowardUsage', true).gte('createdAt', monthStart)).take(limits.monthlyReviewLimit);
-    if (count.length + pending.length > limits.monthlyReviewLimit)
+    if (count.length + pending.length > limits.monthlyReviewLimit) {
+      if (acrossAdvertisers) throw new ConvexError('Comparison allowance reached:' + args.clientId);
       throw new ConvexError('Monthly review allowance reached. Contact your advertiser to upgrade.');
+    }
     for (const jobId of pending) {
       await log(ctx, { actor: row.username, source: 'dashboard', advertiser: args.clientId, publisher: args.publisherId,
         action: 'Reserved submission', target: jobId, status: 202 });

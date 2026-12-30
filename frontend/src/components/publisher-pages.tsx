@@ -2,10 +2,11 @@ import { ReviewLines, splitReviewLines, validatePages } from './review-inputs';
 import { MAX_BATCH_ITEMS } from '../../../shared/reviewLimits';
 import { BillingPanel } from './billing-panel';
 import { isDemo } from '@/lib/demo';
+import { sessionStore } from '@/lib/browser-storage';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/select';
 import { useEffect, useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { CheckCircle2, Copy, FileText, Globe, Heading, LoaderCircle, Plus, Upload, Users } from 'lucide-react';
 import { ClientPortalFrame, StatusBadge, useClientAuth } from './client-dashboard';
@@ -56,6 +57,9 @@ const reviewModes = [
 ] as const;
 type ReviewMode = typeof reviewModes[number][0];
 
+type PublisherTarget = { client_id: string; id: string };
+const matchesTarget = (a: PublisherTarget, b: PublisherTarget) => a.client_id === b.client_id && a.id === b.id;
+
 export function PublisherUploadsPage() {
   const [mode, setMode] = useState<ReviewMode>('creative');
   const [drafts, setDrafts] = useState({ creative: '', headline: '', copy: '', page: '' });
@@ -69,8 +73,30 @@ export function PublisherUploadsPage() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [selection, setSelection] = useState({clientId, id: ''});
-  const verticals = useQuery({ queryKey: ['publisher-verticals', clientId], queryFn: () => listPublisherVerticals(clientId), enabled: session.role === 'publisher', refetchInterval: 30_000 });
-  const offers = verticals.data?.filter(row => row.enabled !== false);
+  const linked = session.role === 'publisher' && !isDemo() && session.portals.length > 1;
+  // Returning from an individual report should still show the other advertisers.
+  // Only remember the view. Every fresh upload starts with no recipients selected.
+  const viewKey = 'publisher-all-offers:' + (session.publisher_id ?? session.username);
+  const [comparison, setComparison] = useState<PublisherTarget[] | null>(
+    () => linked && sessionStore.getItem(viewKey) === '1' ? [] : null,
+  );
+  const across = linked && comparison !== null;
+  const clients = [clientId, ...(across ? session.portals.map(p => p.client_id).filter(id => id !== clientId) : [])];
+  const catalogs = useQueries({ queries: clients.map(id => ({
+    queryKey: ['publisher-verticals', id], queryFn: () => listPublisherVerticals(id),
+    enabled: session.role === 'publisher', refetchInterval: 30_000,
+  })) });
+  const history = useQueries({ queries: clients.map(id => ({
+    queryKey: ['submissions', id], queryFn: () => listSubmissions(id),
+    enabled: session.role === 'publisher', refetchInterval: across ? 15_000 : 5000,
+  })) });
+  const groups = clients.map((id, i) => ({
+    client_id: id,
+    advertiser: session.portals.find(p => p.client_id === id)?.display_name ?? id,
+    offers: catalogs[i].data?.filter(row => row.enabled !== false),
+    error: catalogs[i].error, loading: catalogs[i].isLoading,
+  }));
+  const { offers, advertiser } = groups[0];
   const previous = selection.clientId === clientId ? selection.id : '';
   const stale = Boolean(previous && offers && !offers.some(row => row.verticalId === previous));
   const only = offers?.length === 1 ? offers[0].verticalId : '';
@@ -79,13 +105,14 @@ export function PublisherUploadsPage() {
     if (only && !previous) setSelection({clientId, id: only});
   }, [clientId, only, previous]);
   const vertical = stale ? '' : previous || only;
-  const [comparison, setComparison] = useState<string[] | null>(null);
-  const targets = comparison ?? (vertical ? [vertical] : []);
-  const available = (id: string) => Boolean(offers?.some(row => row.verticalId === id));
-  const missing = Boolean(offers && targets.some(id => !available(id)));
+  const targets = comparison ?? (vertical ? [{client_id: clientId, id: vertical}] : []);
+  const destinations = new Set(targets.map(t => t.client_id));
+  const groupFor = (target: PublisherTarget) => groups.find(g => g.client_id === target.client_id);
+  const nameFor = (target: PublisherTarget) => groupFor(target)?.offers?.find(o => o.verticalId === target.id)?.name;
+  const available = (target: PublisherTarget) => Boolean(nameFor(target) && !groupFor(target)?.error);
+  const missing = targets.some(target => !available(target) && !groupFor(target)?.loading);
   const ready = targets.length > 0 && targets.length <= 10 && targets.every(available);
   const [error, setError] = useState('');
-  const query = useQuery({ queryKey: ['submissions', clientId], queryFn: () => listSubmissions(clientId), enabled: session.role === 'publisher', refetchInterval: 5000 });
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formElement = event.currentTarget;
@@ -112,8 +139,11 @@ export function PublisherUploadsPage() {
       const value = values[file ? 0 : index];
       const form = new FormData();
       form.set('notes', String(shared.get('notes') ?? ''));
-      if (targets.length > 1) form.set('offer_checks', JSON.stringify(targets.map(id => ({id}))));
-      else form.set('vertical', targets[0]);
+      const origin = targets[0].client_id;
+      if (targets.length > 1) form.set('offer_checks', JSON.stringify(
+        destinations.size > 1 ? targets : targets.map(({id}) => ({id})),
+      ));
+      else form.set('vertical', targets[0].id);
       form.set(mode === 'page' ? 'landing_page_url' : 'ad_copy', value);
       if (mode === 'headline') form.set('copy_kind', 'headline');
       if (group) {
@@ -127,14 +157,15 @@ export function PublisherUploadsPage() {
       }
       setMessage(`Submitting ${index + 1} of ${count}…`);
       try {
-        const result = await createReview(form, file ? progress => setMessage(`Uploading ${index + 1} of ${count} · ${progress}%`) : undefined, `/api/client/${clientId}`);
+        const result = await createReview(form, file ? progress => setMessage(`Uploading ${index + 1} of ${count} · ${progress}%`) : undefined, `/api/client/${encodeURIComponent(origin)}`);
         if (targets.length === 1 && !('checks' in result)) completed += 1;
         else {
           const errors: string[] = [];
-          for (const id of targets) {
-            const check = 'checks' in result && result.checks.find(row => row.id === id);
+          for (const target of targets) {
+            const check = 'checks' in result && result.checks.find(row =>
+              row.id === target.id && (row.client_id ?? origin) === target.client_id);
             if (check && check.review?.job_id) completed += 1;
-            else errors.push(`${offers?.find(o => o.verticalId === id)?.name} · ${check && check.error || 'Unconfirmed. Check submissions before retrying.'}`);
+            else errors.push(`${groupFor(target)?.advertiser} · ${nameFor(target)} · ${check && check.error || 'Unconfirmed. Check submissions before retrying.'}`);
           }
           if (errors.length) throw new Error(errors.join('\n') + '\nRetry only the missing offers.');
         }
@@ -147,8 +178,11 @@ export function PublisherUploadsPage() {
     await Promise.all(Array.from({ length: Math.min(count, lines ? 4 : 1) }, async () => {
       while (next < count) await submitOne(next++);
     }));
-    void cache.invalidateQueries({ queryKey: ['submissions', clientId] });
-    setMessage(`${completed} of ${count * targets.length} submitted. Results stay private until you release them to your advertiser.`);
+    for (const id of destinations) {
+      void cache.invalidateQueries({ queryKey: ['submissions', id] });
+      void cache.invalidateQueries({ queryKey: ['client', id, 'reviews'] });
+    }
+    setMessage(`${completed} of ${count * targets.length} submitted. Results stay private until you release them to the corresponding advertiser.`);
     if (failures.length) {
       setError(failures.join('\n'));
       if (lines) setDraft(failedLines.filter(Boolean).join('\n'));
@@ -160,17 +194,20 @@ export function PublisherUploadsPage() {
     setBusy(false);
   }
   const count = lines ? splitReviewLines(drafts[mode]).length : mode === 'copy' ? 1 : files.length;
-  const advertiser = session.portals.find(p => p.client_id === clientId)?.display_name;
-  const grouped = new Map<string, NonNullable<typeof query.data>>();
-  for (const row of query.data ?? []) {
-    const key = row.uploadGroup ?? row.jobId;
+  const items = history.flatMap((query, i) => (query.data ?? []).map(row => ({
+    ...row, owner: clients[i], advertiser: groups[i].advertiser,
+    offer: catalogs[i].data?.find(item => item.verticalId === row.vertical)?.name,
+  }))).sort((a, b) => b.createdAt - a.createdAt);
+  const grouped = new Map<string, typeof items>();
+  for (const row of items) {
+    const key = row.owner + '/' + (row.uploadGroup ?? row.jobId);
     if (!grouped.has(key)) grouped.set(key, []);
     grouped.get(key)!.push(row);
   }
   const submissions = Array.from(grouped.values()).flatMap(rows =>
     rows.sort((a, b) => (a.uploadIndex ?? 0) - (b.uploadIndex ?? 0)));
   if (session.role !== 'publisher') return <ClientPortalFrame><p>Uploads are available inside publisher workspaces.</p></ClientPortalFrame>;
-  return <ClientPortalFrame><div className="mx-auto grid max-w-6xl gap-6"><div><p className="text-sm text-muted-foreground">{advertiser} / {session.publisher_name}</p><h1 className="mt-1 text-3xl font-semibold tracking-tight">Uploads &amp; progress</h1><p className="mt-2 text-sm text-muted-foreground">Submit creatives, headlines, ad copy or landing pages and see feedback from {advertiser}.</p></div>
+  return <ClientPortalFrame><div className="mx-auto grid max-w-6xl gap-6"><div><p className="text-sm text-muted-foreground">{across ? 'All advertisers' : advertiser} / {session.publisher_name}</p><h1 className="mt-1 text-3xl font-semibold tracking-tight">Uploads &amp; progress</h1><p className="mt-2 text-sm text-muted-foreground">{linked ? 'Compare offers from any of your advertisers with one upload.' : `Submit creatives, headlines, ad copy or landing pages and see feedback from ${advertiser}.`}</p></div>
     <Card className="min-w-0">
       <CardHeader>
         <CardTitle>New review</CardTitle>
@@ -194,7 +231,8 @@ export function PublisherUploadsPage() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium">Offers · {targets.length} of 10</span>
                   <Button type="button" variant="ghost" size="sm" onClick={() => {
-                    setSelection({clientId, id: targets.length === 1 ? targets[0] : ''});
+                    setSelection({clientId, id: targets.length === 1 && targets[0].client_id === clientId ? targets[0].id : ''});
+                    if (linked) sessionStore.removeItem(viewKey);
                     setComparison(null);
                   }}>Single offer</Button>
                 </div>
@@ -204,22 +242,37 @@ export function PublisherUploadsPage() {
                     Remove unavailable offers
                   </Button>
                 </div>}
-                <div className="grid min-w-0 gap-2 sm:grid-cols-2">
-                  {offers?.map(({verticalId: id, name}) => {
-                    const active = targets.includes(id);
-                    return <label key={id} className={`flex min-h-11 min-w-0 cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-sm font-medium ${active ? 'border-primary/50 bg-primary/5' : ''}`}>
-                      <Checkbox checked={active} disabled={busy || (!active && targets.length >= 10)}
-                        onChange={event => setComparison(event.target.checked ? [...targets, id] : targets.filter(key => key !== id))} />
-                      <span className="wrap-anywhere">{name}</span>
-                    </label>;
-                  })}
+                <div className="grid min-w-0 gap-3">
+                  {groups.map(group => (
+                    <div key={group.client_id} role="group" aria-label={group.advertiser}
+                      className={across ? 'grid min-w-0 gap-1.5 md:grid-cols-[9rem_minmax(0,1fr)] md:gap-3' : ''}>
+                      {across && <span className="wrap-anywhere text-sm font-medium md:pt-3">{group.advertiser}</span>}
+                      <div className={`grid min-w-0 gap-2 ${across ? 'grid-cols-2' : 'sm:grid-cols-2'}`}>
+                        {group.error ? <p role="alert" className="col-span-2 text-sm text-destructive">Offers unavailable. {group.error.message}</p>
+                          : !group.offers ? <p className="col-span-2 text-sm text-muted-foreground">Loading offers…</p>
+                          : !group.offers.length ? <p className="col-span-2 text-sm text-muted-foreground">No active offers.</p>
+                          : group.offers.map(({ verticalId: id, name }) => {
+                            const target = {client_id: group.client_id, id};
+                            const active = targets.some(t => matchesTarget(t, target));
+                            return <label key={id} className={`flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium ${active ? 'border-primary/50 bg-primary/5' : 'hover:bg-muted/40'}`}>
+                              <Checkbox checked={active} disabled={busy || (!active && targets.length >= 10)}
+                                onChange={event => setComparison(event.target.checked ? [...targets, target] : targets.filter(t => !matchesTarget(t, target)))} />
+                              <span className="wrap-anywhere">{name}</span>
+                            </label>;
+                          })}
+                      </div>
+                    </div>
+                  ))}
                 </div>
-                <p className="text-xs leading-5 text-muted-foreground">Each offer gets its own review and approval. Each review counts toward the monthly allowance.</p>
-              </fieldset> : offers?.length === 1 && !stale ? <p className="text-sm">Offer · <strong>{offers[0].name}</strong></p> : <>
+                <p className="text-xs leading-5 text-muted-foreground">Each offer gets its own private review. Each review counts toward that advertiser’s monthly allowance.</p>
+              </fieldset> : !linked && offers?.length === 1 && !stale ? <p className="text-sm">Offer · <strong>{offers[0].name}</strong></p> : <>
                 <div className="flex items-center justify-between gap-2">
                   <Label htmlFor="publisher-offer">Offer</Label>
-                  {!isDemo() && (offers?.length ?? 0) > 1 && <Button type="button" size="sm" variant="outline"
-                    onClick={() => setComparison(vertical ? [vertical] : [])}>Select multiple offers</Button>}
+                  {!isDemo() && (linked || (offers?.length ?? 0) > 1) && <Button type="button" size="sm" variant="outline"
+                    onClick={() => {
+                      if (linked) sessionStore.setItem(viewKey, '1');
+                      setComparison(vertical && !(linked && only) ? [{client_id: clientId, id: vertical}] : []);
+                    }}>Select multiple offers</Button>}
                 </div>
                 <Select id="publisher-offer" className="h-10" value={vertical}
                   onValueChange={id => {
@@ -227,7 +280,7 @@ export function PublisherUploadsPage() {
                   }} required disabled={busy || !offers?.length}
                   options={[{ value: '', label: 'Choose an offer', disabled: true }, ...(offers ?? []).map(row => ({ value: row.verticalId, label: row.name }))]} />
               </>}
-              {verticals.error ? <p role="alert" className="text-sm text-destructive">Offers unavailable. {verticals.error.message}</p>
+              {comparison ? null : groups[0].error ? <p role="alert" className="text-sm text-destructive">Offers unavailable. {groups[0].error.message}</p>
                 : !offers ? <p className="text-sm">Loading offers…</p>
                 : !offers.length ? <p className="text-sm text-muted-foreground">No active offers. Ask your advertiser to enable an offer before uploading.</p> : null}
             </div>
@@ -268,13 +321,13 @@ export function PublisherUploadsPage() {
     </Card>
     <section className="grid min-w-0 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xl font-semibold">Your submissions</h2>
-        <Link to="/client/reviews" className={buttonVariants({ size: 'sm', variant: 'outline', className: 'max-sm:h-9' })}>Review batches</Link>
-        <p className="order-last basis-full text-sm text-muted-foreground">Green means ready for release. Yellow needs a closer look. Red means hold and edit. Use the review queue to release a group.</p>
+        <h2 className="text-xl font-semibold">Your submissions{across ? ' · All advertisers' : ''}</h2>
+        {!across && <Link to="/client/reviews" className={buttonVariants({ size: 'sm', variant: 'outline', className: 'max-sm:h-9' })}>Review batches</Link>}
+        <p className="order-last basis-full text-sm text-muted-foreground">{across ? 'Open a review to see its results. Release each review only to its advertiser.' : 'Green means ready for release. Yellow needs a closer look. Red means hold and edit. Use the review queue to release a group.'}</p>
       </div>
-      {query.isLoading ? <p role="status">Loading submissions…</p> : query.error ? (
-        <p role="alert" className="text-destructive">{query.error.message}</p>
-      ) : !query.data?.length ? (
+      {history.map((query, i) => query.error && <p key={clients[i]} role="alert" className="text-destructive">{groups[i].advertiser} · {query.error.message}</p>)}
+      {history.some(q => q.isLoading) && <p role="status">Loading submissions…</p>}
+      {!submissions.length && history.every(q => q.isSuccess) ? (
         <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">Submitted items and their results will appear here.</div>
       ) : submissions.map(row => (
         <div key={row.jobId} className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border bg-card p-4">
@@ -285,16 +338,16 @@ export function PublisherUploadsPage() {
             </p>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Badge variant="secondary" className="h-auto max-w-full wrap-anywhere whitespace-normal">{verticals.data?.find(item => item.verticalId === row.vertical)?.name ?? verticalLabel(row.vertical ?? 'auto-insurance')}</Badge>
+            <Badge variant="secondary" className="h-auto max-w-full wrap-anywhere whitespace-normal">{across && `${row.advertiser} · `}{row.offer ?? verticalLabel(row.vertical ?? 'auto-insurance')}</Badge>
             {row.result ? <StatusBadge status={row.result} /> : <Badge variant="outline" className="capitalize">{row.status}</Badge>}
             {row.status === 'complete' ? <Badge variant={row.released ? 'secondary' : 'outline'}>{row.released ? 'Released' : 'Private'}</Badge> : null}
           </div>
           {row.status === 'complete' || (row.status === 'failed' && !row.released) ? (
             <div className="flex items-center gap-2 max-sm:[&_button]:h-9">
               {row.status === 'complete' ? (
-                <Link to="/client/$clientId/reviews/$jobId" params={{ clientId, jobId: row.jobId }} className={buttonVariants({ size: 'sm', variant: 'outline', className: 'max-sm:h-9' })}>View review</Link>
+                <Link to="/client/$clientId/reviews/$jobId" params={{ clientId: row.owner, jobId: row.jobId }} className={buttonVariants({ size: 'sm', variant: 'outline', className: 'max-sm:h-9' })}>View review</Link>
               ) : null}
-              {!row.released ? <DeleteSubmissionButton jobId={row.jobId} fileName={row.fileName} clientId={clientId} /> : null}
+              {!row.released ? <DeleteSubmissionButton jobId={row.jobId} fileName={row.fileName} clientId={row.owner} /> : null}
             </div>
           ) : null}
         </div>

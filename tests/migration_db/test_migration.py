@@ -341,7 +341,63 @@ def check_comparison(call, first, second):
                 m=seen[check['review']['job_id']]
                 assert m.publisher_id==publisher and m.vertical==check['id']
                 assert not m.model and not m.policy_text and m.primary_offer_id=='kissterra'
+            cross = ['kissterra', 'lead-economy', 'smart-financial']
+            destinations = [dict(id='auto-insurance', client_id=c) for c in cross]
+            body = dict(offer_checks=json.dumps(destinations))
+            endpoint = '/api/client/kissterra'
+            # A login for only one advertiser cannot expand its own scope.
+            assert http.post(endpoint+'/reviews', data=dict(**body, ad_copy='Copy')).status_code == 404
         assert len(seen)==8
+
+        from app import workspaces
+        linked = workspaces.publisher_session(call('query','workspaces:getPublisher',dict(publisherId=publisher)))
+        def usage():
+            return [call('query','workspaces:getPlan',dict(clientId=c))['monthlyReviews'] for c in cross]
+        with patch.object(main, 'authenticate_client', return_value=linked):
+            before = usage()
+            def submit_to_three(**params):
+                return http.post(endpoint+'/reviews', data=body, **params)
+            assert http.post(endpoint+'/reviews',data=dict(ad_copy='Test',
+                offer_checks=json.dumps([destinations[0],dict(id='auto-insurance')]))).status_code == 422
+            assert http.post(endpoint+'/reviews',data=dict(ad_copy='Test',
+                offer_checks=json.dumps(destinations[::-1]))).status_code == 422
+            result = submit_to_three(files={'creative':('same.png',b'fixture','image/png')})
+            assert result.status_code == 200, result.text
+            def check_owners(response):
+                checks = response.json()['checks']
+                assert [row['client_id'] for row in checks] == cross
+                jobs = [row['review']['job_id'] for row in checks]
+                assert len(set(jobs)) == 3
+                assert len({seen[j].comparison_group for j in jobs}) == 1
+                for c, j, name in zip(cross,jobs,['QuoteScan','Coverage Professor','SmartFinancial']):
+                    assert seen[j].offer_ids == [c] and seen[j].vertical == 'auto-insurance'
+                    assert seen[j].offer_profiles[0].display_name == name
+                    assert seen[j].publisher_id == linked['publisher_ids'][c]
+                    for workspace in cross:
+                        owner = call('query','workspaces:getSubmission',dict(clientId=workspace,jobId=j))
+                        if c == workspace:
+                            assert owner['publisherId'] == seen[j].publisher_id
+                        else:
+                            assert owner is None
+            check_owners(result)
+            assert usage() == [n+1 for n in before]
+            # A full third workspace rolls back the first two reservations.
+            def limit(n):
+                call('mutation','workspaces:setPlan', dict(clientId=cross[2],plan='pilot',
+                    publisherLimit=5,monthlyReviewLimit=n))
+            limit(before[2]+1)
+            blocked = http.post(endpoint+'/reviews', data=dict(**body,ad_copy='Copy'))
+            assert blocked.status_code == 409 and 'Smart Financial' in blocked.text, blocked.text
+            assert usage() == [n+1 for n in before] and len(seen) == 11
+            limit(250)
+            start = http.post(endpoint+'/uploads',json=dict(file_name='same.png',content_type='image/png',size=7))
+            url = endpoint+'/uploads/'+start.json()['upload_id']
+            assert http.put(url+'/chunks/0',content=b'fixture').is_success
+            chunk = http.post(url+'/complete',data=body)
+            assert chunk.is_success, chunk.text
+            check_owners(chunk)
+            assert chunk.json() == http.post(url+'/complete',data=body).json()
+            assert usage() == [n+2 for n in before] and len(seen) == 14
 
         # Two different outcomes on one asset must have distinct retrieval URLs
         # even after a later submission has reused its external asset ID.

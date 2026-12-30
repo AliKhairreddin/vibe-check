@@ -3152,7 +3152,7 @@ async def create_review(request:Request, creative:UploadFile|None=File(None), vi
     checks = None
     if isinstance(offer_checks, str) and offer_checks:
         checks = await asyncio.to_thread(comparisons.prepare, offer_checks, context, ad_copy, policy_text, notes,
-                                         manual_transcript, model, frame_interval_seconds, scene_detection, landing_page_url=landing_page_url, copy_kind=copy_kind)
+                                         manual_transcript, model, frame_interval_seconds, scene_detection, landing_page_url=landing_page_url, copy_kind=copy_kind, request=request)
         meta = checks[0][1]
     else:
         snapshot, selected_policy = advertiser_verticals.review_snapshot(context, vertical) if context else (None, None)
@@ -3761,7 +3761,7 @@ async def complete_chunked_upload(
     checks = None
     if isinstance(offer_checks, str) and offer_checks:
         checks = await asyncio.to_thread(comparisons.prepare, offer_checks, context, ad_copy, policy_text, notes,
-                                         manual_transcript, model, frame_interval_seconds, scene_detection)
+                                         manual_transcript, model, frame_interval_seconds, scene_detection, request=request)
         meta = checks[0][1]
     else:
         snapshot, selected_policy = advertiser_verticals.review_snapshot(context, vertical) if context else (None, None)

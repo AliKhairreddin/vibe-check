@@ -33,7 +33,13 @@ def call(function: str, args: dict, *, mutation: bool = False):
     except RuntimeError as exc:
         # Only expose our known business errors, never backend traces or secrets.
         message = str(exc)
-        for public in ('Publisher limit reached. Contact AdChecked to upgrade.', 'Monthly review allowance reached. Contact your advertiser to upgrade.', 'This offer is no longer available. Choose another offer.', 'This vertical is no longer active. Choose another vertical.', 'Invitation expired or already used', 'Only completed, available creatives can be shared', 'Username already exists', 'This login is managed by the publisher organization'):
+        if function == 'claimComparison' and message.startswith('Comparison allowance reached:'):
+            client = message.split(':', 1)[1]
+            if client in {c.get('clientId', args['clientId']) for c in args['checks']}:
+                from .main import client_portal, public_client_portal
+                name = public_client_portal(client, client_portal(client))['display_name']
+                raise HTTPException(409, f'{name} has too few reviews left this month. No offers were submitted for this item. Remove its offers or contact the advertiser.') from None
+        for public in ('Publisher access changed. Refresh your offers and try again.', 'Publisher limit reached. Contact AdChecked to upgrade.', 'Monthly review allowance reached. Contact your advertiser to upgrade.', 'This offer is no longer available. Choose another offer.', 'This vertical is no longer active. Choose another vertical.', 'Invitation expired or already used', 'Only completed, available creatives can be shared', 'Username already exists', 'This login is managed by the publisher organization'):
             if public in message:
                 raise HTTPException(409, public) from None
         raise HTTPException(503, 'Could not update the workspace. Please retry.') from None
@@ -150,15 +156,17 @@ def release_scope(request: Request, client_id: str | None = None) -> dict:
     return {}
 
 
-def upload_context(request: Request) -> dict | None:
+def upload_context(request: Request, client_id: str | None = None) -> dict | None:
     if not request.url.path.startswith('/api/client/'):
         return None
     from .main import authenticate_client, require_client
-    client_id = request.path_params['client_id']
+    client_id = client_id or request.path_params['client_id']
     config = require_client(request, client_id)
     session = authenticate_client(request)
     if session['role'] != 'publisher':
         raise HTTPException(403, 'Use a publisher login to submit creatives.')
+    if client_id != request.path_params['client_id'] and not session.get('publisher_ids', {}).get(client_id):
+        raise HTTPException(403, 'Your publisher login is not connected to that advertiser.')
     return {'clientId': client_id, 'publisherId': session.get('publisher_ids', {}).get(client_id, session['publisher_id']), 'offerId': config['offer_id']}
 
 

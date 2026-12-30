@@ -262,6 +262,79 @@ for (const mode of ['desktop', 'collapsed', 'mobile']) {
   });
 }
 
+for (const mode of ['desktop', 'collapsed', 'mobile']) {
+  test('Digital Nudge uploads once for three advertisers · ' + mode, async ({ page }) => {
+    await page.setViewportSize(mode === 'mobile' ? {width:390,height:844} : {width:1920,height:1080});
+    const accounts = [
+      ['acp','Digital Nudge','Auto Coverage Pro','Home Coverage Pro'],
+      ['kissterra','Kissterra','QuoteScan','Kissterra Home'],
+      ['lead-economy','Lead Economy','Coverage Professor','Lead Economy Home'],
+      ['smart-financial','Smart Financial','SmartFinancial','Smart Financial Home'],
+    ];
+    const sent: FormData[] = [];
+    const selected = accounts.slice(1);
+    const checks = selected.map(([client_id], index) => ({
+      id: 'auto-insurance', client_id, review: {job_id:String(index+1).repeat(32)},
+    }));
+    await page.route('**/api/client/session', r => r.fulfill({json:{
+      role:'publisher', username:'publisher-fixture', publisher_name:'Digital Nudge',
+      portals:accounts.map(([client_id,display_name]) => ({client_id,display_name})),
+      publisher_ids:Object.fromEntries(accounts.map(([id])=>[id, 'digital-nudge-'+id])),
+    }}));
+    await page.route('**/api/client/*/activity', r => r.fulfill({json:{}}));
+    await page.route('**/api/client/*/reviews',async r => {
+      const req = r.request();
+      sent.push(await new Response(req.postDataBuffer(),{
+        headers:{'content-type':req.headers()['content-type']},
+      }).formData());
+      expect(req.url()).toContain('/client/kissterra/reviews');
+      return r.fulfill({json:{checks}});
+    });
+    for (const [id,,auto,home] of accounts) {
+      await page.route('**/api/client/'+id+'/verticals', r=>r.fulfill({json:[
+        {verticalId:'auto-insurance',name:auto},{verticalId:'home-insurance',name:home},
+      ]}));
+      const i = checks.findIndex(c => c.client_id === id);
+      await page.route('**/api/client/'+id+'/submissions', r=>r.fulfill({json:i < 0 || !sent.length ? [] : [{
+        vertical:'auto-insurance', fileName:'summer-rates.png', status:'complete', result:['green','yellow','red'][i],
+        message:'Review complete', progress:100, released:false, jobId:checks[i].review.job_id, createdAt:100-i,
+      }]}));
+    }
+    await page.goto('/client/uploads?surface=client');
+    if (mode === 'collapsed') await page.getByRole('button',{name:'Collapse navigation'}).click();
+    await page.getByLabel('Creative files',{exact:true}).setInputFiles({
+      name:'summer-rates.png',mimeType:'image/png',buffer:Buffer.from('sample content'),
+    });
+    await page.getByRole('button',{name:'Select multiple offers'}).click();
+    for (const [,,offer] of selected) await page.getByRole('checkbox',{name:offer,exact:true}).check();
+    const submit = page.getByRole('button',{name:'Submit to 3 offers'});
+    await expect(submit).toBeEnabled();
+    if (mode === 'mobile') await page.getByText('Offers · 3 of 10').evaluate(el=>{
+      el.scrollIntoView({block:'start'});
+      window.scrollBy(0,-80);
+    });
+    await capture(page,'cross-pick-'+mode);
+    await submit.click();
+    await expect(page.getByText(/3 of 3 submitted/)).toBeVisible();
+    expect(sent.length).toEqual(1);
+    expect(sent[0].getAll('creative')).toHaveLength(1);
+    expect(JSON.parse(String(sent[0].get('offer_checks')))).toEqual(checks.map(({client_id,id})=>({client_id,id})));
+    for (const [i,check] of checks.entries()) {
+      const link = page.locator('a[href="/client/'+check.client_id+'/reviews/'+check.review.job_id+'"]');
+      await expect(link).toBeVisible();
+      await expect(page.getByText(selected[i][1]+' · '+selected[i][2],{exact:true})).toBeVisible();
+    }
+    await expect(page.getByText('Private',{exact:true})).toHaveCount(3);
+    await page.getByRole('heading',{name:'Your submissions · All advertisers'}).evaluate(el=>el.scrollIntoView({block:'start'}));
+    await capture(page,'cross-results-'+mode);
+    await page.reload();
+    await expect(page.getByText('Offers · 0 of 10')).toBeVisible();
+    await expect(page.getByRole('link',{name:'View review'})).toHaveCount(3);
+    await page.getByRole('button',{name:'Single offer',exact:true}).click();
+    await expect(page.getByRole('link',{name:'View review'})).toHaveCount(0);
+  });
+}
+
 for (const mode of ['desktop','collapsed','mobile']) {
   test('admin can compare two Auto offers and keep the reports distinct · ' + mode, async ({ page }) => {
     await page.setViewportSize(mode === 'mobile' ? {width:390,height:844} : {width:1920,height:1080});

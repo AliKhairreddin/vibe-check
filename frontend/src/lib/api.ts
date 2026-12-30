@@ -85,7 +85,7 @@ export type DriveSelectionResult = {
 };
 
 export type OfferCheck = { id: string; batch_id?: string; batch_item_id?: string };
-export type SubmissionResult = Status | { checks: { id: string; review?: Status; error?: string }[] };
+export type SubmissionResult = Status | { checks: { id: string; client_id?: string; review?: Status; error?: string }[] };
 
 export type CreateDriveReviewInput = {
   offer_checks?: OfferCheck[];

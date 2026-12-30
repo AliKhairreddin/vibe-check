@@ -38,25 +38,37 @@ def resolve(ids, principal=None):
 
 
 def prepare(targets, context, ad_copy, policy_text, notes, manual_transcript, model,
-            frame_interval_seconds, scene_detection, *, landing_page_url='', copy_kind='ad_copy'):
+            frame_interval_seconds, scene_detection, *, landing_page_url='', copy_kind='ad_copy', request=None):
     from .main import parse_review_vertical, review_meta
     if isinstance(targets, str):
         try:
             targets = TypeAdapter(list[ReviewTarget]).validate_json(targets)
         except ValidationError:
             raise HTTPException(422, 'Provide an array of offers to review.') from None
-    if not 2 <= len(targets) <= 10 or len({t.id for t in targets}) != len(targets):
+    if not 2 <= len(targets) <= 10:
         raise HTTPException(422, 'Choose between 2 and 10 distinct offers.')
     if context:
-        # Publisher IDs come from their scoped picker. Never accept a workspace
-        # or admin batch ID from a publisher.
+        # The browser selects advertisers, never publisher identities. Resolve
+        # each membership from the authenticated session, including on chunk completion.
         if any(t.batch_id or t.batch_item_id for t in targets):
             raise HTTPException(422, 'Batch references are not allowed on publisher uploads.')
-        rows = [{'clientId': context['clientId'], 'verticalId': parse_review_vertical(t.id)} for t in targets]
-        if len({r['verticalId'] for r in rows}) != len(targets):
+        if targets[0].client_id and targets[0].client_id != context['clientId']:
+            raise HTTPException(422, 'Upload the creative through the first selected advertiser.')
+        memberships = {context['clientId']: context}
+        rows = []
+        for target in targets:
+            client_id = target.client_id or context['clientId']
+            if client_id not in memberships:
+                if request is None:
+                    raise HTTPException(403, 'Publisher access required.')
+                memberships[client_id] = workspaces.upload_context(request, client_id)
+            rows.append({'clientId': client_id, 'verticalId': parse_review_vertical(target.id)})
+        if len({(r['clientId'], r['verticalId']) for r in rows}) != len(targets):
             raise HTTPException(422, 'Each offer can only be selected once.')
         policy_text = model = ''
     else:
+        if any(t.client_id for t in targets):
+            raise HTTPException(422, 'Select offers by ID in the admin dashboard.')
         rows = resolve([t.id for t in targets])
     group = uuid.uuid4().hex
     checks = []
@@ -64,7 +76,7 @@ def prepare(targets, context, ad_copy, policy_text, notes, manual_transcript, mo
         if bool(target.batch_id) != bool(target.batch_item_id):
             raise HTTPException(422, 'Incomplete batch reference.')
         owner = row['clientId']
-        scope = dict(context) if context else dict(clientId=owner, offerId=owner)
+        scope = dict(memberships[owner]) if context else dict(clientId=owner, offerId=owner)
         snapshot, selected = advertiser_verticals.review_snapshot(scope, row['verticalId'])
         meta = review_meta(ad_copy, policy_text, notes, manual_transcript, model,
                            frame_interval_seconds, scene_detection, target.batch_id, target.batch_item_id,
@@ -74,6 +86,8 @@ def prepare(targets, context, ad_copy, policy_text, notes, manual_transcript, mo
         meta.landing_page_url = landing_page_url
         meta.copy_kind = copy_kind
         if context:
+            if meta.primary_offer_id != owner:
+                raise HTTPException(409, 'The selected offer no longer belongs to this advertiser.')
             meta.publisher_id = scope['publisherId']
         if selected:
             meta.vertical_policy_version = int(selected['version'])
@@ -87,10 +101,18 @@ async def dispatch(checks, context, first_id, media_path, media_kind, file_name,
                    reserved_ids=None):
     from .main import enqueue_job, job_dir, link_queued_drive_review
     ids = reserved_ids or [first_id] + [uuid.uuid4().hex for _ in checks[1:]]
+    owners = [None] * len(ids)
     if context:
+        owners = [dict(clientId=meta.primary_offer_id, publisherId=meta.publisher_id) for _, meta in checks]
         args = {k: context[k] for k in ('clientId', 'publisherId', 'uploadGroup', 'uploadIndex') if k in context}
-        args['checks'] = [{'jobId': job_id, 'verticalId': meta.vertical}
-                          for job_id, (_, meta) in zip(ids, checks)]
+        args['checks'] = []
+        for job_id, (_, meta), owner in zip(ids, checks, owners):
+            check = {'jobId': job_id, 'verticalId': meta.vertical}
+            if owner['clientId'] != context['clientId']:
+                check.update(owner)
+                if context.get('uploadGroup'):
+                    check['uploadGroup'] = uuid.uuid5(uuid.NAMESPACE_URL, f"{owner['publisherId']}:{context['uploadGroup']}").hex
+            args['checks'].append(check)
         await asyncio.to_thread(workspaces.call, 'claimComparison', args, mutation=True)
     # A fast worker can finish and delete its source before a later enqueue.
     # Give every sibling a private path before allowing the first one to start.
@@ -99,13 +121,16 @@ async def dispatch(checks, context, first_id, media_path, media_kind, file_name,
             for job_id in ids[1:]:
                 await asyncio.to_thread(link_file, media_path, job_dir(job_id) / file_name)
         except OSError:
-            for job_id in ids:
-                workspaces.release_unstarted_submission(context, job_id)
+            for job_id, owner in zip(ids, owners):
+                workspaces.release_unstarted_submission(owner, job_id)
                 if job_id != first_id:
                     (job_dir(job_id) / file_name).unlink(missing_ok=True)
             raise HTTPException(503, 'Could not prepare this upload for all selected offers.') from None
     results = []
-    for job_id, (key, meta) in zip(ids, checks):
+    for job_id, (key, meta), owner in zip(ids, checks, owners):
+        target = {'id': key}
+        if owner:
+            target['client_id'] = owner['clientId']
         try:
             folder = job_dir(job_id)
             path = folder / file_name if media_path or drive_file else None
@@ -114,13 +139,13 @@ async def dispatch(checks, context, first_id, media_path, media_kind, file_name,
                                        **({'drive_file': drive_file} if drive_file else {}))
         except Exception as exc:
             logger.exception('Could not enqueue offer review %s', job_id)
-            workspaces.release_unstarted_submission(context, job_id)
-            results.append({'id': key, 'error': str(exc.detail) if isinstance(exc, HTTPException)
+            workspaces.release_unstarted_submission(owner, job_id)
+            results.append({**target, 'error': str(exc.detail) if isinstance(exc, HTTPException)
                             else 'Unable to queue this offer. Check history before retrying.'})
             continue
         if drive_file:
             record = link_queued_drive_review(record, drive_file, f'Selected “{file_name}” from Drive.')
-        results.append({'id': key, 'review': record.model_dump(mode='json')})
+        results.append({**target, 'review': record.model_dump(mode='json')})
     return JSONResponse({'checks': results})
 
 
