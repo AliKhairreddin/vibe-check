@@ -6,7 +6,9 @@ export const emailLink = v.object({
 });
 export const emailFields = {
   emailId: v.string(), ownerKey: v.string(), clientId: v.optional(v.string()), publisherId: v.optional(v.string()),
-  publisherResults: v.optional(v.object({ jobIds: v.array(v.string()), settingsVersion: v.number() })),
+  publisherResults: v.optional(v.object({
+    jobIds: v.array(v.string()), settingsVersion: v.number(), shareId: v.optional(v.string()),
+  })),
   partnerApproval: v.optional(v.object({ partnerId: v.string(), jobId: v.string() })),
   offerId: v.string(), to: v.array(v.string()), cc: v.array(v.string()), replyTo: v.string(),
   subject: v.string(), message: v.string(), signature: v.string(), links: v.array(emailLink),

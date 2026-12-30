@@ -285,10 +285,10 @@ def new_share(payload: ShareInput, request: Request, client_id: str | None = Non
     return {'share_id': share_id, 'url': f'https://app.adchecked.com/share/{token}'}
 
 
-def active_share(token: str) -> dict:
+def active_share(token: str, job_id: str | None = None) -> dict:
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
         raise HTTPException(404, 'This shared link is unavailable or has expired.')
-    row = call('getShare', {'tokenHash': token_hash(token)})
+    row = call('getShare', {'tokenHash': token_hash(token), **({'jobId': job_id} if job_id is not None else {})})
     if not row:
         raise HTTPException(404, 'This shared link is unavailable or has expired.')
     return row
@@ -296,7 +296,7 @@ def active_share(token: str) -> dict:
 
 def shared_item(token: str, job_id: str):
     from .main import get_client_review_detail
-    row = active_share(token)
+    row = active_share(token, job_id)
     item = next((item for item in row['items'] if item['jobId'] == job_id), None)
     if not item:
         raise HTTPException(404, 'Creative not found.')
@@ -532,17 +532,22 @@ def register(app):
     def create_admin_share(payload: ShareInput, request: Request):
         return new_share(payload, request)
 
-    def list_links(request, client_id=None):
+    def list_links(request, client_id=None, cursor=None):
         owner = share_owner(request, client_id)
-        return call('listShares', {'ownerKey': owner['ownerKey'], **({'clientId': client_id} if client_id and 'publisherId' not in owner else {})})
+        scope = {'ownerKey': owner['ownerKey']}
+        if client_id and 'publisherId' not in owner:
+            scope['clientId'] = client_id
+        if cursor is not None:
+            scope['cursor'] = cursor
+        return call('listShares', scope)
 
     @app.get('/api/client/{client_id}/shares')
-    def client_links(client_id: str, request: Request):
-        return list_links(request, client_id)
+    def client_links(client_id: str, request: Request, cursor: str | None = None):
+        return list_links(request, client_id, cursor)
 
     @app.get('/api/shares')
-    def admin_links(request: Request):
-        return list_links(request)
+    def admin_links(request: Request, cursor: str | None = None):
+        return list_links(request, cursor=cursor)
 
     def revoke(request, share_id, client_id=None):
         owner = share_owner(request, client_id)
@@ -603,15 +608,16 @@ def register(app):
 
     @app.get('/api/client/shared/{token}')
     def shared_review_context(token: str, request: Request):
-        from .main import authenticate_client, CLIENT_PORTALS
+        from .main import authenticate_client, client_portal
         if token.startswith('release.'):
             result = emailed_results(token, request)
             return {'title': result['title'], 'client_ids': [result['clientId']]}
         session = authenticate_client(request)
         row = active_share(token)
-        client_ids = [client_id for client_id in session['portal_ids'] if any(
-            item['offerId'] == CLIENT_PORTALS[client_id]['offer_id'] for item in row['items']
-        )]
+        offers = {item['offerId'] for item in row['items']}
+        client_ids = [client_id for client_id in session['portal_ids']
+                      if (not row.get('clientId') or row['clientId'] == client_id)
+                      and client_portal(client_id)['offer_id'] in offers]
         return {'title': row['title'], 'client_ids': client_ids}
 
     @app.get('/api/client/{client_id}/shared/{token}/reviews')
@@ -627,6 +633,8 @@ def register(app):
                     'reviews': [public_client_review(item, advertiser=True) for item in visible],
                     'unavailable_count': first['count'] - len(visible)}
         row = active_share(token)
+        if row.get('clientId') and row['clientId'] != client_id:
+            raise HTTPException(404, 'These creatives belong to a different workspace.')
         items = [item for item in row['items'] if item['offerId'] == config['offer_id']]
         if not items:
             raise HTTPException(404, 'These creatives belong to a different workspace.')

@@ -217,6 +217,51 @@ for (const mode of ['desktop', 'collapsed', 'mobile']) {
     expect(posts[0].emails).toEqual(clients.map(({ client_id }, i) => ({ client_id, version: i === 0 ? 3 : 2 })));
     expect(posts[0].items).toHaveLength(120);
     await capture(page, 'mail-summary-' + mode);
+    const revoked: string[] = [];
+    const now = Date.now();
+    for (const client of clients) {
+      const url = '**/api/client/' + client.client_id + '/shares';
+      const shareId = 'link-' + client.client_id;
+      await page.route(url + '?*', (route) => {
+        const cursor = new URL(route.request().url()).searchParams.get('cursor');
+        const older = cursor === 'older';
+        return route.fulfill({
+          json: {
+            links: [
+              {
+                shareId: older ? 'previous' : shareId,
+                createdAt: now,
+                expiresAt: now + 2592000000,
+                count: client.green,
+                revokedAt: revoked.includes(shareId) ? now : null,
+                title: older
+                  ? 'Previous release'
+                  : 'Digital Nudge released ' + client.green + ' reviews on AdChecked',
+              },
+            ],
+            next: client.client_id === 'kissterra' && !older ? 'older' : null,
+          },
+        });
+      });
+      await page.route(url + '/' + shareId, (r) => {
+        expect(r.request().method()).toBe('DELETE');
+        revoked.push(shareId);
+        return r.fulfill({ json: { revoked: true } });
+      });
+    }
+    await modal.getByRole('link', { name: 'Shared links' }).click();
+    const section = page.getByRole('region', { name: 'Lead Economy' });
+    await expect(page.getByRole('button', { name: 'Revoke link' })).toHaveCount(3);
+    await section.getByRole('button', { name: 'Revoke link' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Lead Economy');
+    await dialog.getByRole('button', { name: 'Revoke link' }).click();
+    await expect(section.getByText('Revoked', { exact: true })).toBeVisible();
+    await expect(page.getByText('Active', { exact: true })).toHaveCount(2);
+    expect(revoked).toEqual(['link-lead-economy']);
+    await shot(page, 'shared-links-' + mode);
+    await page.getByRole('button', { name: 'Show older links' }).click();
+    await expect(page.getByText('Previous release')).toBeVisible();
   });
 }
 
@@ -305,3 +350,76 @@ test('release summary keeps each delivery status separate on an ambiguous email 
   await expect(modal.getByRole('alert')).toContainText('before resending');
   expect(attempts).toBe(1);
 });
+
+async function shot(page: Page, name: string) {
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(page.viewportSize()!.width);
+  if (process.env.OFFERS_PREVIEW) {
+    await page.waitForTimeout(180);
+    await page.screenshot({
+      path: 'output/playwright/release-' + name + '.png',
+      animations: 'disabled',
+      fullPage: true,
+    });
+  }
+}
+
+for (const mode of ['desktop', 'mobile']) {
+  test('a signed-out email recipient sees a public selection until revocation · ' + mode, async ({ page }) => {
+    await page.setViewportSize(mode === 'mobile' ? { width: 390, height: 844 } : { width: 1920, height: 1080 });
+    const token = 's'.repeat(43);
+    const job = id(0, 1);
+    const url = '**/api/public/shares/' + token;
+    await page.route('**/api/client/session', (r) => r.fulfill({ status: 401, json: { detail: 'Signed out' } }));
+    await page.route(url, (r) =>
+      r.fulfill({
+        json: {
+          title: 'Digital Nudge released 1 review on AdChecked',
+          job_ids: [job],
+          expires_at: Date.now() + 2592000000,
+        },
+      }),
+    );
+    await page.route(url + '/reviews/' + job, (r) =>
+      r.fulfill({
+        json: {
+          review: {
+            job_id: job,
+            file_name: 'Spring campaign.txt',
+            media_kind: 'copy_only',
+            created_at: Date.now(),
+            ai_status: 'green',
+            effective_status: 'green',
+            decision: null,
+            preview: { google_drive_url: null },
+          },
+          report: {
+            offer_name: 'QuoteScan',
+            summary: 'The copy meets the offer’s guidelines.',
+            findings: [],
+            recommendations: [],
+          },
+          creative_text: { ad_copy: 'Compare auto insurance quotes in your area.' },
+          evidence_frames: [],
+        },
+      }),
+    );
+    await page.goto('/share/' + token);
+    await expect(page.getByText(/No login required/)).toBeVisible();
+    await expect(page.getByText('Spring campaign.txt')).toBeVisible();
+    await expect(page.getByRole('button', { name: /Download creatives/ })).toBeEnabled();
+    await expect(page.getByRole('link', { name: 'Sign in to review' }).first()).toHaveAttribute(
+      'href',
+      '/client/shared/' + token,
+    );
+    await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
+    await shot(page, 'public-' + mode);
+    await page.route(url, (r) =>
+      r.fulfill({ status: 404, json: { detail: 'This shared link is unavailable or has expired.' } }),
+    );
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Shared link unavailable' })).toBeVisible();
+    await expect(page.getByText('Spring campaign.txt')).toHaveCount(0);
+  });
+}

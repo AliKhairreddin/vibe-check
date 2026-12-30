@@ -1,7 +1,7 @@
 type Email = {
   emailId: string; subject: string; message: string; signature: string; to: string[]; cc: string[]; replyTo: string;
   partnerApproval?: { jobId: string }; offerId: string;
-  publisherResults?: { jobIds: string[]; settingsVersion: number };
+  publisherResults?: { jobIds: string[]; settingsVersion: number; shareId?: string };
   status: 'draft' | 'sending' | 'sent' | 'uncertain'; links: { label: string; url: string }[];
 };
 
@@ -15,7 +15,14 @@ export function emailRoute(path: string): 'options' | 'send' | 'release' | null 
 }
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
-export function renderReleaseEmail(email: Pick<Email, 'message' | 'signature' | 'links'> & Partial<Pick<Email, 'offerId' | 'partnerApproval' | 'publisherResults' | 'emailId'>>) {
+export function renderReleaseEmail(email: Pick<Email, 'message' | 'signature' | 'links'> & Partial<Pick<Email, 'offerId' | 'partnerApproval' | 'publisherResults' | 'emailId'>>, shareToken?: string) {
+  if (email.publisherResults?.shareId) {
+    if (!shareToken || !/^[A-Za-z0-9_-]{43}$/.test(shareToken)) throw new Error('Missing release link');
+    const url = 'https://app.adchecked.com/share/' + shareToken;
+    const note = 'Anyone with this link can view these results for 30 days, unless the link is revoked sooner.';
+    return { text: [email.message, url, note].join('\n\n'),
+      html: `<p>${escapeHtml(email.message)}</p><p><a href="${url}">View released results</a></p><p>${note}</p>` };
+  }
   if (email.publisherResults && email.emailId) {
     const url = 'https://app.adchecked.com/client/shared/release.' + encodeURIComponent(email.emailId);
     const note = 'This link requires your advertiser login and expires in 30 days.';
@@ -69,13 +76,23 @@ async function mutation<T>(env: Env, name: string, args: Record<string, unknown>
   throw storageFailure(name, args, data?.status === 'error' ? 'function' : 'http', response.status, errorMessage);
 }
 
-export async function deliverReleaseEmail(env: Env, authorization: { email_id: string; owner_key: string; partner_key_id?: string }): Promise<Response> {
+export async function deliverReleaseEmail(env: Env, authorization: { email_id: string; owner_key: string; partner_key_id?: string }, shareResults = false): Promise<Response> {
   const headers = { 'cache-control': 'no-store' };
   if (!env.RELEASE_EMAIL_FROM || !env.RELEASE_EMAIL) return Response.json({ detail: 'Email sending is not configured yet.' }, { status: 503, headers });
   const claimId = crypto.randomUUID();
+  // Only make a token for a bulk publisher release. Keep the raw URL out
+  // of release receipts, email history, and the database.
+  let shareToken: string | undefined;
+  let publisherShareHash: string | undefined;
+  if (shareResults) {
+    shareToken = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(shareToken));
+    publisherShareHash = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  }
   let claim: { claimed: boolean; email: Email };
   try {
-    claim = await mutation(env, 'claim', { emailId: authorization.email_id, ownerKey: authorization.owner_key, partnerKeyId: authorization.partner_key_id, claimId, from: env.RELEASE_EMAIL_FROM });
+    claim = await mutation(env, 'claim', { emailId: authorization.email_id, ownerKey: authorization.owner_key, partnerKeyId: authorization.partner_key_id, publisherShareHash, claimId, from: env.RELEASE_EMAIL_FROM });
   } catch (error) {
     return Response.json({ detail: error instanceof Error ? error.message : 'Could not prepare delivery.' }, { status: error instanceof EmailStorageError ? 503 : 409, headers });
   }
@@ -85,7 +102,7 @@ export async function deliverReleaseEmail(env: Env, authorization: { email_id: s
     const result = await env.RELEASE_EMAIL.send({
       from: { email: env.RELEASE_EMAIL_FROM, name: 'Adchecked' }, to: claim.email.to,
       ...(claim.email.cc.length ? { cc: claim.email.cc } : {}), ...(claim.email.replyTo ? { replyTo: claim.email.replyTo } : {}),
-      subject: claim.email.subject, ...renderReleaseEmail(claim.email),
+      subject: claim.email.subject, ...renderReleaseEmail(claim.email, shareToken),
     });
     messageId = result.messageId;
   } catch {
@@ -116,7 +133,7 @@ export async function deliverPublisherRelease(env: Env, receipt: {
   const { dispatch, ...result } = receipt;
   const emails = await Promise.all((dispatch ?? []).map(async entry => {
     try {
-      const sent = await deliverReleaseEmail(env, entry);
+      const sent = await deliverReleaseEmail(env, entry, true);
       const response = await sent.json() as { status?: string };
       return { client_id: entry.client_id, status: sent.ok ? response.status ?? 'uncertain'
         : sent.status === 409 ? 'not_sent' : 'uncertain' };

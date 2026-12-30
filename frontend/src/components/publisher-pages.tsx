@@ -362,7 +362,10 @@ export function PublisherUploadsPage() {
 }
 export function ClientSharedLinksPage() {
   const { clientId } = useWorkspace();
-  return <ClientPortalFrame><SharedLinksPanel clientId={clientId} /></ClientPortalFrame>;
+  const { session } = useClientAuth();
+  const advertisers = session.role === 'publisher' && !isDemo() && session.portals.length > 1
+    ? session.portals : undefined;
+  return <ClientPortalFrame><SharedLinksPanel clientId={clientId} advertisers={advertisers} /></ClientPortalFrame>;
 }
 export function ClientPlanPage() {
   const { session } = useClientAuth();

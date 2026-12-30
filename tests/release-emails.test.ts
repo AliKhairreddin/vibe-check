@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { getShare } from '../convex/workspaces.ts';
 import { batches, prepare, claim, finish, recent } from '../convex/releaseEmails.ts';
 import { deliverPublisherRelease, deliverReleaseEmail, emailRoute, renderReleaseEmail } from '../worker/release-emails.ts';
 
@@ -217,30 +218,36 @@ test('partner approval email directs the advertiser to the signed-in decision pa
   assert.ok(!mail.text.includes('Anyone with a link'));
 });
 
-test('one publisher release sends private, distinct selections and isolates delivery failures', async () => {
+test('one publisher release sends distinct view-only links and isolates delivery failures', async () => {
   assert.equal(emailRoute('/api/client/alpha/reviews/release-results'), 'release');
   assert.equal(emailRoute('/api/client/alpha/release-emails/recipients'), 'options');
   const dispatch = ['alpha', 'beta', 'gamma'].map((client_id, i) => ({
     client_id, email_id: String(i + 1).repeat(32), owner_key: 'publisher:fixture-' + client_id,
   }));
   const originalFetch = globalThis.fetch;
-  const statuses = new Map<string, string>();
+  const { ctx, tables } = fixture();
+  for (const entry of dispatch) {
+    const clientId = entry.client_id;
+    const publisherId = entry.owner_key.slice('publisher:'.length);
+    const jobId = 'private-' + clientId;
+    const contacts = { to: [clientId + '@example.com'], cc: [clientId + '-cc@example.com'], replyTo: '' };
+    await ctx.db.insert('publishers', { publisherId, clientId, status: 'active' });
+    await ctx.db.insert('publisherEmailSettings', { publisherId, clientId, version: 1, enabled: true, ...contacts });
+    await ctx.db.insert('publisherSubmissions', { publisherId, clientId, jobId, countsTowardUsage: true });
+    await ctx.db.insert('reviewOfferStats', { publisherId, jobId, offerId: clientId, status: 'complete' });
+    await ctx.db.insert('releaseEmails', {
+      publisherId, clientId, offerId: clientId, emailId: entry.email_id, ownerKey: entry.owner_key, ...contacts,
+      createdAt: Date.now(), expiresAt: Date.now() + 60000, status: 'draft',
+      subject: clientId, message: 'Previous draft', links: [], signature: '',
+      publisherResults: { jobIds: [jobId], settingsVersion: 1 },
+    });
+  }
   const messages: any[] = [];
   try {
     globalThis.fetch = async (_url, init) => {
       const { path, args } = JSON.parse(init!.body as string);
-      if (path === 'releaseEmails:finish') {
-        statuses.set(args.emailId, args.status);
-        return Response.json({ status: 'success', value: null });
-      }
-      const record = dispatch.find(d => d.email_id === args.emailId && d.owner_key === args.ownerKey)!;
-      const id = record.client_id;
-      const email = {
-        offerId: id, emailId: record.email_id, to: [id + '@example.com'], cc: [id + '-cc@example.com'],
-        replyTo: '', subject: id, message: 'New results for ' + id, links: [], signature: '',
-        publisherResults: { jobIds: ['private-' + id], settingsVersion: 1 }, status: statuses.get(record.email_id) ?? 'draft',
-      };
-      return Response.json({ status: 'success', value: { claimed: email.status === 'draft', email } });
+      const fn = path === 'releaseEmails:finish' ? finish : claim;
+      return Response.json({ status: 'success', value: await invoke(fn, ctx, args) });
     };
     const env = {
       CONVEX_URL: 'https://example.convex.cloud', CONVEX_HTTP_SECRET: secret, RELEASE_EMAIL_FROM: 'sender@example.com',
@@ -258,15 +265,31 @@ test('one publisher release sends private, distinct selections and isolates deli
       })) });
       assert.equal(messages.length, 3);
     }
+    assert.equal(tables.publicShares.length, 3);
+    assert.equal(new Set(tables.publicShares.map(row => row.tokenHash)).size, 3);
     for (const { client_id, email_id } of dispatch) {
       const email = messages.find(m => m.subject === client_id);
       assert.deepEqual(email.to, [client_id + '@example.com']);
       assert.deepEqual(email.cc, [client_id + '-cc@example.com']);
       for (const body of [email.html, email.text]) {
-        assert.ok(body.includes('https://app.adchecked.com/client/shared/release.' + email_id));
+        const url = body.match(/https:\/\/app\.adchecked\.com\/share\/([A-Za-z0-9_-]{43})/);
+        assert.ok(url);
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url[1]));
+        const tokenHash = Buffer.from(digest).toString('hex');
+        const selected = await invoke(getShare, ctx, { tokenHash });
+        assert.deepEqual(selected.items, [{ jobId: 'private-' + client_id, offerId: client_id }]);
+        assert.ok(!JSON.stringify(tables).includes(url[1]));
+        assert.ok(body.includes('without signing in'));
+        assert.equal(body.match(/https:\/\//g)?.length, 1);
+        assert.ok(body.includes('30 days'));
+        assert.ok(!body.includes('/client/') && !body.includes(email_id));
         assert.ok(!body.includes('private-'));
-        assert.ok(!dispatch.some(d => d.client_id !== client_id && (body.includes(d.client_id) || body.includes(d.email_id))));
+        assert.ok(!dispatch.some(d => d.client_id !== client_id && body.replace(url[0], '').includes(d.client_id)));
       }
     }
+    const share = tables.publicShares[0];
+    assert.equal(share.expiresAt - share.createdAt, 30 * 86400000);
+    share.expiresAt = Date.now() - 1;
+    assert.equal(await invoke(getShare, ctx, { tokenHash: share.tokenHash }), null);
   } finally { globalThis.fetch = originalFetch; }
 });

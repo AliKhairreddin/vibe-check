@@ -467,7 +467,7 @@ def check_large_release(http, clients, owners):
     import tempfile
     import uuid
     assert urlsplit(storage.CONVEX_URL).hostname == '127.0.0.1'
-    reviews, stats, uploads, selection = [], [], [], []
+    reviews, stats, uploads, selection, reports = [], [], [], [], []
     upload_id = uuid.uuid4().hex
     for client, green, yellow in zip(clients, [40, 35, 45], [7, 10, 3]):
         for i in range(50):
@@ -476,6 +476,9 @@ def check_large_release(http, clients, owners):
             item = dict(jobId=job, status='complete', fileName=f'{i}.mp4', vertical='auto-insurance',
                         createdAt=1, updatedAt=2, progress=100, message='Ready')
             reviews.append(dict(**item, reportReady=True, offerIds=[client], releasedOfferIds=[]))
+            reports.append(dict(jobId=job, offerId=client, createdAt=1, updatedAt=2, position=0,
+                                report=dict(summary=f'{client} result', findings=[], recommendations=[],
+                                            overall_status=color, private='internal only')))
             stats.append(dict(**item, offerId=client, publisherId=owners[client], hasCreative=True,
                               resultStatus=color, withheld=True))
             uploads.append(dict(jobId=job,clientId=client,publisherId=owners[client],countsTowardUsage=True,
@@ -483,7 +486,7 @@ def check_large_release(http, clients, owners):
             if color == 'green':
                 selection.append(dict(job_id=job,client_id=client,vertical='auto-insurance',result=color,version=2))
     with tempfile.TemporaryDirectory() as tmp:
-        for name, rows in [('reviews',reviews),('reviewOfferStats',stats),('publisherSubmissions',uploads)]:
+        for name, rows in [('reviews',reviews),('reviewOfferStats',stats),('publisherSubmissions',uploads),('reviewOfferReports',reports)]:
             path = Path(tmp) / f'{name}.json'
             path.write_text(json.dumps(rows))
             subprocess.check_call(['./node_modules/.bin/convex','import','--append','--table',name,str(path)])
@@ -515,9 +518,14 @@ def check_large_release(http, clients, owners):
     assert len(response.json()['released'])==120 and response.json()['skipped']==[stale['job_id']]
     assert len(response.json()['dispatch']) == 3
     assert http.post(path,json=data,headers=headers).json()['dispatch'] == []
+    from app.workspaces import token_hash
+    import secrets
+    links = {}
     for entry in response.json()['dispatch']:
         client = entry['client_id']
-        args = dict(emailId=entry['email_id'],ownerKey=entry['owner_key'],claimId='synthetic', **{'from':'test@example.test'})
+        token = secrets.token_urlsafe(32)
+        args = dict(emailId=entry['email_id'],ownerKey=entry['owner_key'],claimId='synthetic',
+                    publisherShareHash=token_hash(token), **{'from':'test@example.test'})
         claim = storage._convex_call('mutation','releaseEmails:claim',args)
         assigned = {item['job_id'] for item in selection if item['client_id']==client}
         assert claim['claimed'] and claim['email']['to'] == [f'{client}@example.test']
@@ -525,18 +533,49 @@ def check_large_release(http, clients, owners):
         assert not claim['email']['links']
         assert not storage._convex_call('mutation','releaseEmails:claim',args)['claimed']
         storage._convex_call('mutation','releaseEmails:finish',dict(emailId=entry['email_id'],claimId='synthetic',status='sent'))
-        token = 'release.' + entry['email_id']
+        share_id = claim['email']['publisherResults']['shareId']
+        listing = http.get(f'/api/client/{client}/shares').raise_for_status()
+        assert http.get(f'/api/client/{client}/shares?cursor=').raise_for_status().json() == {
+            'links': listing.json(), 'next': None}
+        matching = [link for link in listing.json() if link['shareId'] == share_id]
+        assert len(matching) == 1 and matching[0]['count'] == len(assigned)
+        assert matching[0]['expiresAt'] - matching[0]['createdAt'] == 30 * 86400000
+        assert token not in listing.text and 'tokenHash' not in listing.text
+        public = f'/api/public/shares/{token}'
+        own_job = next(iter(assigned))
+        foreign = next(item['job_id'] for item in selection if item['client_id'] != client)
+        with patch.object(main, 'authenticate_client', side_effect=AssertionError('unexpected login')):
+            page = http.get(public).raise_for_status()
+            assert set(page.json()['job_ids']) == assigned
+            assert page.json()['expires_at'] == matching[0]['expiresAt']
+            assert '@example.test' not in page.text and 'tokenHash' not in page.text
+            detail = http.get(f'{public}/reviews/{own_job}').raise_for_status()
+            assert detail.json()['report']['summary'] == f'{client} result'
+            assert 'internal only' not in detail.text and 'no-store' in detail.headers['cache-control']
+            for excluded in (foreign, stale['job_id']):
+                for suffix in ('','/media','/frames/1.jpg'):
+                    assert http.get(f'{public}/reviews/{excluded}{suffix}').status_code == 404
+        links[client] = (share_id, public, own_job)
         context = f'/api/client/shared/{token}'
-        assert http.get(context).status_code==404
         for viewer in clients:
             with patch.object(main,'authenticate_client',return_value=dict(role='client',portal_ids=[viewer],username='test')):
                 assert http.get(f'/api/client/{viewer}/release-emails/recipients').status_code==403
                 page = http.get(f'/api/client/{viewer}/shared/{token}/reviews')
                 if viewer != client:
-                    assert page.status_code == http.get(context).status_code == 404
+                    assert page.status_code == 404 and not http.get(context).json()['client_ids']
+                    assert all(link['shareId'] != share_id for link in http.get(f'/api/client/{viewer}/shares').json())
                 else:
                     assert http.get(context).json()['client_ids']==[client]
+                    assert http.get('/api/client/shared/release.'+entry['email_id']).status_code==404
                     assert {row['job_id'] for row in page.raise_for_status().json()['reviews']} == assigned
+    first, second, third = clients
+    share_id, public, job = links[first]
+    http.delete(f'/api/client/{first}/shares/{share_id}').raise_for_status()
+    for suffix in ('', '/creatives.zip', f'/reviews/{job}', f'/reviews/{job}/media', f'/reviews/{job}/frames/1.jpg'):
+        assert http.get(public + suffix).status_code == 404
+    assert http.get(public.replace('/api/public/shares/', '/api/client/shared/')).status_code == 404
+    assert http.get(links[second][1]).status_code == http.get(links[third][1]).status_code == 200
+    assert any(row['shareId']==share_id and row['revokedAt'] for row in http.get(f'/api/client/{first}/shares').json())
     for client, count in zip(clients,[40,35,45]):
         saved = http.get(f'/api/client/{client}/submissions').raise_for_status().json()
         matching = [row for row in saved if row.get('submissionSet') == upload_id]
@@ -550,4 +589,6 @@ def check_large_release(http, clients, owners):
     http.put(endpoint, json=dict(prefs, enabled=False)).raise_for_status()
     with pytest.raises(RuntimeError, match='Recipients changed'):
         storage._convex_call('mutation','releaseEmails:claim', dict(
-            emailId=one['email_id'], ownerKey=one['owner_key'], claimId='blocked', **{'from':'test@example.test'}))
+            emailId=one['email_id'], ownerKey=one['owner_key'], claimId='blocked', publisherShareHash=token_hash(secrets.token_urlsafe(32)),
+            **{'from':'test@example.test'}))
+    assert len(http.get(f'/api/client/{first}/shares').json()) == 1

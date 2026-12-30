@@ -27,7 +27,11 @@ export const getPlan = (clientId: string) => requestJson<Plan>(`${base(clientId)
 export const getInvite = (token: string, advertiser = false) => requestJson<{ name: string; advertiser: string; username: string; complimentary?: boolean }>(`/api/client/${advertiser ? 'advertiser-invitations' : 'invitations'}/${encodeURIComponent(token)}`);
 export const acceptInvite = (token: string, password: string, advertiser = false) => requestJson<ClientSession>(`/api/client/${advertiser ? 'advertiser-invitations' : 'invitations'}/accept`, json({ token, password }));
 export const createShare = (jobIds: string[], clientId?: string, offerId?: string) => requestJson<{ share_id: string; url: string }>(shares(clientId), json({ job_ids: jobIds, title: jobIds.length === 1 ? 'Creative review' : `${jobIds.length} creative reviews`, offer_id: offerId, expires_in_days: 30 }));
-export const listShares = (clientId?: string) => requestJson<SharedLink[]>(shares(clientId));
+export async function listShares(clientId?: string, cursor = '') {
+  const url = shares(clientId) + (isDemo() ? '' : '?cursor=' + encodeURIComponent(cursor));
+  const page = await requestJson<SharedLink[] | { links: SharedLink[]; next: string | null }>(url);
+  return Array.isArray(page) ? { links: page, next: null } : page;
+}
 export const revokeShare = (shareId: string, clientId?: string) => requestJson(`${shares(clientId)}/${shareId}`, { method: 'DELETE' });
 export const getSharedCollection = (token: string) => requestJson<{ title: string; expires_at: number; job_ids: string[] }>(`/api/public/shares/${encodeURIComponent(token)}`);
 export const getSharedDetail = (token: string, jobId: string) => requestJson<SharedDetail>(`/api/public/shares/${encodeURIComponent(token)}/reviews/${jobId}`);

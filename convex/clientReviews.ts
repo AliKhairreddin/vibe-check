@@ -419,15 +419,16 @@ export const historyChunk = internalQuery({
   },
 });
 
-// Unlike public batch links, this email ID grants no access. The API supplies
-// the signed-in advertiser's workspace IDs. Only still-released rows qualify.
+// Preserve previously sent sign-in links. New bulk emails use publicShares
+// and must always respect revocation, including after signing in.
 export const emailedSelection = query({
   args:{secret:v.string(), emailId:v.string(), clientIds:v.array(v.string()), offset:v.optional(v.number())},
   returns: v.any(),
   handler:async(ctx,args) => {
     requireSecret(args.secret);
     const mail = await ctx.db.query('releaseEmails').withIndex('by_email_id',q=>q.eq('emailId',args.emailId)).unique();
-    if (!mail?.publisherResults || !mail.publisherId || !mail.clientId || !args.clientIds.includes(mail.clientId) ||
+    if (!mail?.publisherResults || mail.publisherResults.shareId || !mail.publisherId || !mail.clientId ||
+        !args.clientIds.includes(mail.clientId) ||
         mail.offerId !== mail.clientId || mail.status === 'draft' || mail.expiresAt <= Date.now()) return null;
     const summary = {clientId:mail.clientId, title:mail.subject, count:mail.publisherResults.jobIds.length};
     if (args.offset === undefined) return summary;

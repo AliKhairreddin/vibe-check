@@ -14,7 +14,7 @@ type Batch = { batchId: string; title: string; label: string; count: number; cre
 type Email = {
   emailId: string; offerId: string; to: string[]; cc: string[]; replyTo: string; subject: string; message: string; signature: string;
   status: 'draft' | 'sending' | 'sent' | 'uncertain'; createdAt: number; expiresAt: number; sentAt?: number; from?: string;
-  publisherResults?: { jobIds: string[] };
+  publisherResults?: { jobIds: string[]; shareId?: string };
   links: { batchId: string; label: string; url: string; jobIds: string[] }[];
 };
 type Options = { advertisers: { id: string; name: string }[]; sender: string; sending_enabled: boolean };
@@ -69,7 +69,7 @@ function ComposerLoader(props: ComposerProps) {
 
 function Composer({ base, offerId, initialBatchIds, options, setBusy, setLocked, close, recent }: ComposerProps & { recent: Email[] }) {
   const cache = useQueryClient();
-  // Private release recipients are separate from contacts for public batch links.
+  // Bulk release recipients are managed separately from the manual batch composer.
   const lastSent = recent.find(email => !email.publisherResults && email.status === 'sent');
   const [to, setTo] = useState(lastSent?.to.join(', ') ?? (isDemo() ? 'reviewer@demo.example' : ''));
   const [cc, setCc] = useState(lastSent?.cc.join(', ') ?? '');
@@ -171,6 +171,6 @@ function Composer({ base, offerId, initialBatchIds, options, setBusy, setLocked,
     </fieldset>
     {prepare.error ? <p role="alert" className="text-sm text-destructive">{prepare.error.message}</p> : null}
     <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-xs text-muted-foreground">Preview the recipients and links before sending.</p><Button type="submit" disabled={!count || prepare.isPending || Object.values(selected).some(label => !label.trim())}>{prepare.isPending ? <LoaderCircle className="animate-spin" /> : <Mail />}{prepare.isPending ? 'Preparing…' : 'Preview email'}</Button></div>
-    {recent.length ? <details className="border-t pt-4 text-sm"><summary className="cursor-pointer font-medium">Recent emails</summary><div className="mt-3 grid gap-3">{recent.map(email => <div key={email.emailId} className="min-w-0 rounded-lg border p-3"><p className="break-words font-medium">{email.subject}</p><p className="mt-1 break-words text-xs text-muted-foreground">{date(email.sentAt ?? email.createdAt)} · {email.publisherResults ? email.publisherResults.jobIds.length + ' private reviews' : email.links.length + ' batches'} · {email.to.join(', ')}</p><p className="mt-1 text-xs">{email.status === 'sent' ? 'Sent' : email.status === 'draft' ? 'Preview only — not sent' : 'Send attempted — check delivery before resending'}</p></div>)}</div></details> : null}
+    {recent.length ? <details className="border-t pt-4 text-sm"><summary className="cursor-pointer font-medium">Recent emails</summary><div className="mt-3 grid gap-3">{recent.map(email => <div key={email.emailId} className="min-w-0 rounded-lg border p-3"><p className="break-words font-medium">{email.subject}</p><p className="mt-1 break-words text-xs text-muted-foreground">{date(email.sentAt ?? email.createdAt)} · {email.publisherResults ? email.publisherResults.jobIds.length + (email.publisherResults.shareId ? ' shared reviews' : ' private reviews') : email.links.length + ' batches'} · {email.to.join(', ')}</p><p className="mt-1 text-xs">{email.status === 'sent' ? 'Sent' : email.status === 'draft' ? 'Preview only — not sent' : 'Send attempted — check delivery before resending'}</p></div>)}</div></details> : null}
   </form>;
 }

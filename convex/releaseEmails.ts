@@ -181,7 +181,8 @@ export const preparePartnerApproval = mutation({
 });
 
 export const claim = mutation({
-  args: { secret: v.string(), emailId: v.string(), ownerKey: v.string(), claimId: v.string(), from: v.string(), partnerKeyId: v.optional(v.string()) },
+  args: { secret: v.string(), emailId: v.string(), ownerKey: v.string(), claimId: v.string(), from: v.string(), partnerKeyId: v.optional(v.string()),
+    publisherShareHash: v.optional(v.string()) },
   returns: v.object({ claimed: v.boolean(), email: v.object(emailFields) }),
   handler: async (ctx, args) => {
     authorize({ secret: args.secret });
@@ -195,6 +196,8 @@ export const claim = mutation({
       if (stat.withheld) throw new ConvexError('A selected creative is no longer released');
     }
     if (row.status !== 'draft') return { claimed: false, email };
+    if (args.publisherShareHash !== undefined && (!row.publisherResults || !/^[a-f0-9]{64}$/.test(args.publisherShareHash)))
+      throw new ConvexError('Email unavailable');
     if (row.publisherResults) {
       if (!row.publisherId || row.clientId !== row.offerId || !row.publisherResults.jobIds.length)
         throw new ConvexError('Email unavailable');
@@ -229,9 +232,29 @@ export const claim = mutation({
       }
     }
     const sendingAt = Date.now();
-    await ctx.db.patch(_id, { status: 'sending', sendingAt, claimId: args.claimId, from: args.from });
-    await recordEmailDelivery(ctx, { ...row, status: 'sending', sendingAt });
-    return { claimed: true, email: { ...email, status: 'sending' as const, sendingAt, from: args.from } };
+    // Mint one link only after every chunk has been committed and checked.
+    // A duplicate claim never creates another link. Only the sending Worker
+    // knows the token. Older senders without a hash still get a private link.
+    const delivery = { status: 'sending' as const, sendingAt, from: args.from };
+    if (row.publisherResults && args.publisherShareHash) {
+      const shareId = crypto.randomUUID().replace(/-/g, '');
+      const expiresAt = sendingAt + 30 * 86400000;
+      const { jobIds } = row.publisherResults;
+      await ctx.db.insert('publicShares', {
+        shareId, tokenHash: args.publisherShareHash, ownerKey: row.ownerKey,
+        clientId: row.clientId, publisherId: row.publisherId, title: row.subject,
+        createdAt: sendingAt, expiresAt,
+        items: jobIds.map(jobId => ({ jobId, offerId: row.offerId })),
+      });
+      email.publisherResults = { ...row.publisherResults, shareId };
+      email.expiresAt = expiresAt;
+      email.message = row.subject + '. View the results and download the creatives without signing in. Sign in to approve, disapprove or leave feedback.';
+    }
+    await ctx.db.patch(_id, { ...delivery, claimId: args.claimId, ...(email.publisherResults?.shareId ? {
+      publisherResults: email.publisherResults, expiresAt: email.expiresAt, message: email.message,
+    } : {}) });
+    await recordEmailDelivery(ctx, { ...row, ...delivery });
+    return { claimed: true, email: { ...email, ...delivery } };
   },
 });
 

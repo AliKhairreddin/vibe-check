@@ -1,3 +1,4 @@
+import type { Doc } from './_generated/dataModel';
 import { activeMode } from './approvalTypes.ts';
 import { MAX_BATCH_ITEMS } from '../shared/reviewLimits.ts';
 import { log } from './activity.ts';
@@ -258,24 +259,34 @@ export const createShare = mutation({
   },
 });
 export const getShare = query({
-  args: { ...secret, tokenHash: v.string() }, returns: v.any(), handler: async (ctx, args) => {
+  args: { ...secret, tokenHash: v.string(), jobId: v.optional(v.string()) }, returns: v.any(), handler: async (ctx, args) => {
     authorize(args.secret);
     const row = await ctx.db.query('publicShares').withIndex('by_token_hash', q => q.eq('tokenHash', args.tokenHash)).unique();
     if (!row || row.revokedAt !== undefined || row.expiresAt <= Date.now()) return null;
-    const items = (await Promise.all(row.items.map(async item => {
+    // Detail, media and evidence requests only need one authorized item.
+    // The offer always comes from the stored selection.
+    const selected = args.jobId === undefined ? row.items : row.items.filter(item => item.jobId === args.jobId);
+    const items = (await Promise.all(selected.map(async item => {
       const stat = await ctx.db.query('reviewOfferStats').withIndex('by_job_id_and_offer_id', q => q.eq('jobId', item.jobId).eq('offerId', item.offerId)).unique();
       return stat && !stat.withheld && stat.deletedAt === undefined && stat.status === 'complete' ? item : null;
     }))).filter((item): item is { jobId: string; offerId: string } => item !== null);
-    return items.length ? { ...row, items } : null;
+    return items.length ? { clientId: row.clientId, title: row.title, expiresAt: row.expiresAt, items } : null;
   },
 });
 export const listShares = query({
-  args: { ...secret, ownerKey: v.string(), clientId: v.optional(v.string()) }, returns: v.any(), handler: async (ctx, args) => {
+  args: { ...secret, ownerKey: v.string(), clientId: v.optional(v.string()), cursor: v.optional(v.string()) },
+  returns: v.any(), handler: async (ctx, args) => {
     authorize(args.secret);
-    const rows = args.clientId
-      ? await ctx.db.query('publicShares').withIndex('by_client_id', q => q.eq('clientId', args.clientId)).order('desc').take(100)
-      : await ctx.db.query('publicShares').withIndex('by_owner_key', q => q.eq('ownerKey', args.ownerKey)).order('desc').take(100);
-    return rows.map(row => ({ shareId: row.shareId, title: row.title, createdAt: row.createdAt, expiresAt: row.expiresAt, revokedAt: row.revokedAt ?? null, count: row.items.length }));
+    const links = args.clientId
+      ? ctx.db.query('publicShares').withIndex('by_client_id', q => q.eq('clientId', args.clientId)).order('desc')
+      : ctx.db.query('publicShares').withIndex('by_owner_key', q => q.eq('ownerKey', args.ownerKey)).order('desc');
+    const summary = (row: Doc<'publicShares'>) => ({
+      shareId: row.shareId, title: row.title, createdAt: row.createdAt, expiresAt: row.expiresAt,
+      revokedAt: row.revokedAt ?? null, count: row.items.length,
+    });
+    if (args.cursor === undefined) return (await links.take(100)).map(summary);
+    const page = await links.paginate({ numItems: 100, cursor: args.cursor || null, maximumBytesRead: 4_000_000 });
+    return { links: page.page.map(summary), next: page.isDone ? null : page.continueCursor };
   },
 });
 export const revokeShare = mutation({

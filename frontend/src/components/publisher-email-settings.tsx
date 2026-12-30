@@ -125,10 +125,9 @@ export function RecipientList({
   return (
     <div className="grid min-w-0 gap-3">
       <p className="text-xs leading-5 text-muted-foreground">
-        Each email links only to that advertiser’s new results and requires their login.{' '}
         {counts
-          ? 'Turning email off still releases the reviews. Confirming saves your settings for future releases.'
-          : 'Turn on email for each advertiser you want to notify. Saving settings sends nothing.'}
+          ? 'Turning email off still releases the reviews. Confirming saves your settings.'
+          : 'Each advertiser gets a separate link. Anyone with that link can view the results for 30 days without signing in. You can revoke it in Shared links. Saving settings sends nothing.'}
       </p>
       {entries.map(({ id, advertiser, saved, enabled, value, update, error, problem }) => {
         const edit = expanded.includes(id);

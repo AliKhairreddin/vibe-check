@@ -1,4 +1,5 @@
 import { AlertDialog } from '@base-ui/react/alert-dialog';
+import { Link } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ChevronDown, LoaderCircle, Send, X } from 'lucide-react';
 import { useState } from 'react';
@@ -199,6 +200,7 @@ function ReleasePreview({ rows, close }: { rows: Row[]; close: () => void }) {
       void cache.invalidateQueries({ queryKey: ['submissions'] });
       void cache.invalidateQueries({ queryKey: ['client'] });
       void cache.invalidateQueries({ queryKey: ['release-selection'] });
+      void cache.invalidateQueries({ queryKey: ['shares'] });
     },
   });
   const busy = release.isPending;
@@ -222,8 +224,10 @@ function ReleasePreview({ rows, close }: { rows: Row[]; close: () => void }) {
                 </AlertDialog.Title>
                 <AlertDialog.Description className="mt-1 text-sm leading-5 text-muted-foreground">
                   {done
-                    ? 'Only confirmed reviews are visible to their advertisers.'
-                    : 'Each advertiser will receive only their own selected results. This cannot be undone.'}
+                    ? 'Each advertiser sees only their own released reviews.'
+                    : enabledCount
+                      ? 'Each email shares one advertiser’s new results. Anyone with the link can view them for 30 days without signing in. Releases are permanent.'
+                      : 'Each advertiser will receive only their own selected results. This cannot be undone.'}
                 </AlertDialog.Description>
               </div>
               <Button variant="ghost" size="icon-sm" aria-label="Close" disabled={busy} onClick={close}>
@@ -283,6 +287,18 @@ function ReleasePreview({ rows, close }: { rows: Row[]; close: () => void }) {
                     {release.data?.emails?.some((e) => !['sent', 'not_sent'].includes(e.status)) && (
                       <p role="alert" className="text-sm">
                         Delivery could not be confirmed. Check with the advertiser before resending.
+                      </p>
+                    )}
+                    {release.data?.emails?.some((e) => e.status !== 'not_sent') && (
+                      <p className="text-sm text-muted-foreground">
+                        Links expire in 30 days. Revoke them anytime in{' '}
+                        <Link
+                          to="/client/shares"
+                          className="font-medium text-foreground underline underline-offset-4"
+                        >
+                          Shared links
+                        </Link>
+                        .
                       </p>
                     )}
                     {release.data?.partial && (
