@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
-from . import workspaces, platform_monitoring, release_emails, partner_approvals, directory
+from . import comparisons, workspaces, platform_monitoring, release_emails, partner_approvals, directory
 from .review_pipeline.landing_pages import page_url
 from .review_pipeline.limits import MAX_BATCH_ITEMS, MAX_BATCHES_PER_LOOKUP
 from .review_pipeline.models import (
@@ -145,6 +145,9 @@ from .review_pipeline.partner_api import (
     API_SCOPES,
     ApiJobInput,
     ApiBatchJobInput,
+    ApiComparisonInput,
+    ApiComparisonBatchInput,
+    ApiComparisonResponse,
     ApiStatusColorsInput,
     ApiAssetResult,
     ApiBatchJobResponse,
@@ -2017,24 +2020,40 @@ async def partner_api_me(request:Request):
 
 
 @app.get('/api/v1/offers')
-async def partner_job_offers(request:Request):
-    """List enabled, entitled offer IDs and exact display names for offer_name."""
+async def partner_job_offers(request:Request, expand:bool=False):
+    """Use expand=true for individual offer_ids. Omit it for the original offer_name catalog."""
     principal=await require_api_principal(request,'reviews:read')
+    if expand:
+        rows = await asyncio.to_thread(comparisons.catalog, principal)
+        return {'data': [{'offer_id': key, 'offer_name': row['name'], 'advertiser': row['company'],
+                          'advertiser_id': row['clientId']} for key, row in rows.items() if row['enabled']]}
     profiles,_=await asyncio.to_thread(resolve_review_offer_snapshot)
     return {'data':[{'offer_id':p.offer_id,'offer_name':p.display_name,'policy_version':p.version}
                     for p in profiles if not principal.allowed_offer_ids or p.offer_id in principal.allowed_offer_ids]}
 
 
-@app.post('/api/v1/jobs', status_code=202, response_model=ApiBatchJobResponse|ApiSimpleJobResponse,
+@app.post('/api/v1/jobs', status_code=202, response_model=ApiBatchJobResponse|ApiSimpleJobResponse|ApiComparisonResponse,
           responses={409:{'description':'Idempotency conflict or no eligible offer'},429:{'description':'Batch exceeds account admission quota; no assets accepted'}})
-async def partner_create_job(payload:ApiJobInput|ApiBatchJobInput,request:Request):
-    """Submit one creative, or atomically queue 1–300 creatives for a single offer.
+async def partner_create_job(payload:ApiJobInput|ApiBatchJobInput|ApiComparisonInput|ApiComparisonBatchInput,request:Request):
+    """Submit one creative or a batch. For comparisons use offer_ids instead of offer_name.
 
-    Batch requests require offer_name and return before media downloading. Use
-    Idempotency-Key to replay a submission; changed batch payloads return 409.
+    GET /api/v1/offers?expand=true lists the available IDs. Supply 2–10 IDs and up to
+    300 creative/offer pairs. Each pair has its own review_id and result_url.
+    Reuse Idempotency-Key on retries. Changing the submission returns 409.
     """
     principal=await require_api_principal(request,'reviews:create')
     idempotency_key=api_idempotency_key(request)
+    if isinstance(payload, (ApiComparisonInput, ApiComparisonBatchInput)):
+        checks = await asyncio.to_thread(comparisons.partner_checks, principal, payload.offer_ids)
+        request.state.offer_ids = list(dict.fromkeys(meta.primary_offer_id for _, meta in checks))
+        max_bytes = min(principal.max_upload_mb, int(os.getenv('MAX_UPLOAD_MB', '400'))) * 1024 * 1024
+        try:
+            result = await asyncio.to_thread(partner_jobs.submit_comparison, principal, payload, checks,
+                                             idempotency_key, max_bytes)
+        except Exception as exc:
+            raise partner_storage_error(exc) from None
+        partner_jobs.wake_partner_jobs()
+        return result
     meta=partner_review_meta(
         principal,
         ad_copy='',
@@ -2141,6 +2160,7 @@ async def partner_create_review(
     notes:str=Form(''),
     manual_transcript:str=Form(''),
     external_id:str=Form(''),
+    offer_ids:str|None=Form(None, max_length=2200, description='JSON array of 2–10 IDs from GET /api/v1/offers?expand=true. Omit offer_name when comparing.'),
     offer_name:str|None=Form(None, max_length=200),
     frame_interval_seconds:float=Form(1.0),
     scene_detection:bool=Form(False),
@@ -2150,18 +2170,25 @@ async def partner_create_review(
     external_id=validate_external_id(external_id)
     idempotency_key=api_idempotency_key(request)
     validate_review_text(ad_copy,policy_text,notes,manual_transcript)
-    meta=partner_review_meta(
-        principal,
-        ad_copy=ad_copy,
-        policy_text=policy_text,
-        notes=notes,
-        manual_transcript=manual_transcript,
-        frame_interval_seconds=frame_interval_seconds,
-        scene_detection=scene_detection,
-        external_id=external_id,
-        offer_name=offer_name,
-    )
-    request.state.offer_ids = [profile.offer_id for profile in meta.offer_profiles]
+    checks = None
+    if isinstance(offer_ids, str):
+        checks = await asyncio.to_thread(comparisons.upload_targets, principal, offer_ids, offer_name,
+            ad_copy, policy_text, notes, manual_transcript, frame_interval_seconds, scene_detection, external_id)
+        request.state.offer_ids = list(dict.fromkeys(item.primary_offer_id for _, item in checks))
+        meta = checks[0][1]
+    else:
+        meta=partner_review_meta(
+            principal,
+            ad_copy=ad_copy,
+            policy_text=policy_text,
+            notes=notes,
+            manual_transcript=manual_transcript,
+            frame_interval_seconds=frame_interval_seconds,
+            scene_detection=scene_detection,
+            external_id=external_id,
+            offer_name=offer_name,
+        )
+        request.state.offer_ids = [profile.offer_id for profile in meta.offer_profiles]
     upload=creative or video
     if upload is None:
         if not meta.has_ad_copy:
@@ -2169,6 +2196,9 @@ async def partner_create_review(
         job_id=uuid.uuid4().hex
         file_name=copy_review_file_name(meta.ad_copy)
         file_size=len(meta.ad_copy.encode('utf-8'))
+        if checks:
+            return await comparisons.partner_upload(principal, checks, idempotency_key, creative_name,
+                                                    file_name, 'copy_only', None, file_size)
         try:
             claim=await asyncio.to_thread(
                 claim_api_review,
@@ -2226,6 +2256,12 @@ async def partner_create_review(
                 output.write(chunk)
         if size == 0:
             raise HTTPException(400,'The creative file is empty.')
+        if checks:
+            try:
+                return await comparisons.partner_upload(principal, checks, idempotency_key, creative_name,
+                                                        file_name, media_kind, media_path, size)
+            finally:
+                shutil.rmtree(jd, ignore_errors=True)
         claim=await asyncio.to_thread(
             claim_api_review,
             principal,
@@ -2564,6 +2600,7 @@ async def partner_complete_upload(
     notes:str=Form(''),
     manual_transcript:str=Form(''),
     external_id:str=Form(''),
+    offer_ids:str|None=Form(None, max_length=2200, description='JSON array of 2–10 IDs from GET /api/v1/offers?expand=true. Omit offer_name when comparing.'),
     offer_name:str|None=Form(None, max_length=200),
     frame_interval_seconds:float=Form(1.0),
     scene_detection:bool=Form(False),
@@ -2573,20 +2610,29 @@ async def partner_complete_upload(
     external_id=validate_external_id(external_id)
     idempotency_key=api_idempotency_key(request)
     validate_review_text(ad_copy,policy_text,notes,manual_transcript)
+    if metadata.get('comparison_job'):
+        return await partner_job_status(metadata['comparison_job'], request)
     if metadata.get('completed') or (upload_dir/'status.json').exists():
         return await owned_api_review(principal,upload_id)
-    meta=partner_review_meta(
-        principal,
-        ad_copy=ad_copy,
-        policy_text=policy_text,
-        notes=notes,
-        manual_transcript=manual_transcript,
-        frame_interval_seconds=frame_interval_seconds,
-        scene_detection=scene_detection,
-        external_id=external_id,
-        offer_name=offer_name,
-    )
-    request.state.offer_ids = [profile.offer_id for profile in meta.offer_profiles]
+    checks = None
+    if isinstance(offer_ids, str):
+        checks = await asyncio.to_thread(comparisons.upload_targets, principal, offer_ids, offer_name,
+            ad_copy, policy_text, notes, manual_transcript, frame_interval_seconds, scene_detection, external_id)
+        request.state.offer_ids = list(dict.fromkeys(item.primary_offer_id for _, item in checks))
+        meta = checks[0][1]
+    else:
+        meta=partner_review_meta(
+            principal,
+            ad_copy=ad_copy,
+            policy_text=policy_text,
+            notes=notes,
+            manual_transcript=manual_transcript,
+            frame_interval_seconds=frame_interval_seconds,
+            scene_detection=scene_detection,
+            external_id=external_id,
+            offer_name=offer_name,
+        )
+        request.state.offer_ids = [profile.offer_id for profile in meta.offer_profiles]
     chunks_dir=upload_dir/UPLOAD_CHUNKS_DIR
     chunk_paths=[chunks_dir/f'{index:06d}.part' for index in range(int(metadata['chunk_count']))]
     if any(not path.exists() for path in chunk_paths):
@@ -2600,6 +2646,14 @@ async def partner_complete_upload(
             for chunk_path in chunk_paths:
                 with chunk_path.open('rb') as chunk:
                     shutil.copyfileobj(chunk,output)
+        if checks:
+            batch = await comparisons.partner_upload(principal, checks, idempotency_key, creative_name,
+                metadata['file_name'], metadata['media_kind'], media_path, int(metadata['size']), source_id=upload_id)
+            metadata.update(completed=True, comparison_job=batch['job_id'])
+            (upload_dir / UPLOAD_METADATA_FILE).write_text(json.dumps(metadata), encoding='utf-8')
+            shutil.rmtree(chunks_dir, ignore_errors=True)
+            media_path.unlink(missing_ok=True)
+            return batch
         claim=await asyncio.to_thread(
             claim_api_review,
             principal,
@@ -2689,7 +2743,7 @@ async def partner_review_history(
         raise partner_storage_error(exc) from None
 
 
-@app.get('/api/v1/jobs/{job_id}',response_model=ApiBatchJobResponse|ApiSimpleJobResponse)
+@app.get('/api/v1/jobs/{job_id}',response_model=ApiBatchJobResponse|ApiSimpleJobResponse|ApiComparisonResponse)
 async def partner_job_status(job_id:str,request:Request):
     """Return queued, processing, completed, or failed; batches include per-asset states and counts."""
     principal=await require_api_principal(request,'reviews:read')
@@ -2714,7 +2768,7 @@ async def partner_asset_colors(payload:ApiStatusColorsInput|list[str],request:Re
             payload=ApiStatusColorsInput(asset_ids=payload)
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from None
-    offer_id=resolve_partner_offer_id(principal,payload.offer_name) if payload.offer_name is not None else None
+    offer_id=comparisons.result_key(principal, payload.offer_name)
     try:
         return await asyncio.to_thread(partner_jobs.status_colors,principal,
                                       [payload.asset_id] if payload.asset_id is not None else payload.asset_ids or [],offer_id)
@@ -2727,7 +2781,7 @@ async def partner_asset_details(principal:ApiPrincipal,asset_id:str,offer_name:s
         principal.require_scope('evidence:read')
     except PermissionError as exc:
         raise HTTPException(403,str(exc)) from None
-    offer_id=resolve_partner_offer_id(principal,offer_name) if offer_name is not None else None
+    offer_id=comparisons.result_key(principal, offer_name)
     try:
         card=await asyncio.to_thread(partner_jobs.get_asset,principal,asset_id,offer_id,review_id)
     except Exception as exc:
@@ -2745,7 +2799,7 @@ async def partner_asset_details(principal:ApiPrincipal,asset_id:str,offer_name:s
     )
     if report is None:
         raise HTTPException(404,'Asset result not found.')
-    selected_id=card.get('offer_id')
+    selected_id=card.get('workspace') or card.get('offer_id')
     if selected_id and isinstance(report.get('offer_results'),list):
         selected=next((result for result in report['offer_results'] if result.get('offer_id') == selected_id),None)
         if selected is None:
@@ -2753,6 +2807,8 @@ async def partner_asset_details(principal:ApiPrincipal,asset_id:str,offer_name:s
         report=selected
     if selected_id and report.get('offer_id') != selected_id:
         raise HTTPException(409,'The saved report does not match the requested offer.')
+    if card.get('workspace'):
+        report = {**report, 'offer_id': card['offer_id']}
     bundle=evidence.get('bundle') if evidence else None
     if bundle:
         bundle=public_api_evidence(job_id,bundle)
@@ -3068,7 +3124,7 @@ async def run_saved_review_automation(automation_id:str, request:Request):
 @app.post('/api/reviews', response_model=JobRecord)
 async def create_review(request:Request, creative:UploadFile|None=File(None), video:UploadFile|None=File(None), ad_copy:str=Form(''), policy_text:str=Form(''), notes:str=Form(''), manual_transcript:str=Form(''), model:str=Form(''), frame_interval_seconds:float=Form(1.0), scene_detection:bool=Form(False), batch_id:str=Form(''), batch_item_id:str=Form(''), offer_ids:str=Form(''), vertical:str=Form(''),
                         copy_kind:str=Form('ad_copy'), landing_page_url:str=Form(''),
-                        upload_group:str=Form(''), upload_index:int=Form(0)):
+                        upload_group:str=Form(''), upload_index:int=Form(0), offer_checks:str=Form('')):
     context=workspaces.upload_context(request)
     landing_page_url = landing_page_url.strip()
     if context and upload_group and (landing_page_url or copy_kind == 'headline'):
@@ -3093,15 +3149,24 @@ async def create_review(request:Request, creative:UploadFile|None=File(None), vi
     if context:
         policy_text,model,batch_id,batch_item_id,offer_ids='', '', '', '', context['offerId']
     upload=creative or video
-    snapshot, selected_policy = advertiser_verticals.review_snapshot(context, vertical) if context else (None, None)
-    meta=review_meta(ad_copy, policy_text, notes, manual_transcript, model, frame_interval_seconds, scene_detection, batch_id, batch_item_id, parse_offer_ids(offer_ids), snapshot=snapshot, destination=vertical)
-    meta=meta.model_copy(update={'vertical':parse_review_vertical(vertical or ('auto-insurance' if not context else '')), **({'publisher_id':context['publisherId']} if context else {}),
-        **({'vertical_policy_version':selected_policy['version'], 'vertical_policy_name':selected_policy['name'], 'vertical_uses_default':selected_policy['includeDefault']} if selected_policy else {})})
+    checks = None
+    if isinstance(offer_checks, str) and offer_checks:
+        checks = await asyncio.to_thread(comparisons.prepare, offer_checks, context, ad_copy, policy_text, notes,
+                                         manual_transcript, model, frame_interval_seconds, scene_detection, landing_page_url=landing_page_url, copy_kind=copy_kind)
+        meta = checks[0][1]
+    else:
+        snapshot, selected_policy = advertiser_verticals.review_snapshot(context, vertical) if context else (None, None)
+        meta=review_meta(ad_copy, policy_text, notes, manual_transcript, model, frame_interval_seconds, scene_detection, batch_id, batch_item_id, parse_offer_ids(offer_ids), snapshot=snapshot, destination=vertical)
+        meta=meta.model_copy(update={'vertical':parse_review_vertical(vertical or ('auto-insurance' if not context else '')), **({'publisher_id':context['publisherId']} if context else {}),
+            **({'vertical_policy_version':selected_policy['version'], 'vertical_policy_name':selected_policy['name'], 'vertical_uses_default':selected_policy['includeDefault']} if selected_policy else {})})
     if upload is None:
         meta = meta.model_copy(update={'landing_page_url': landing_page_url, 'copy_kind': copy_kind})
         if not meta.has_ad_copy:
             raise HTTPException(400, 'Choose a creative file or enter ad copy to review.')
         job_id=uuid.uuid4().hex; jd=job_dir(job_id)
+        if checks:
+            name = page_name or copy_review_file_name(meta.ad_copy, headline=copy_kind == 'headline')
+            return await comparisons.dispatch(checks, context, job_id, None, 'copy_only', name)
         (jd/'request.json').write_text(meta.model_dump_json(indent=2), encoding='utf-8')
         workspaces.claim_submission(context, job_id)
         try:
@@ -3132,6 +3197,8 @@ async def create_review(request:Request, creative:UploadFile|None=File(None), vi
     except HTTPException:
         shutil.rmtree(jd,ignore_errors=True)
         raise
+    if checks:
+        return await comparisons.dispatch(checks, context, job_id, media_path, media_kind, file_name, size)
     (jd/'request.json').write_text(meta.model_dump_json(indent=2), encoding='utf-8')
     workspaces.claim_submission(context, job_id)
     try:
@@ -3539,6 +3606,12 @@ async def create_drive_review(payload: CreateDriveReview):
     if drive_file.size is not None and drive_file.size > max_bytes:
         raise HTTPException(413, f'Max upload is {os.getenv("MAX_UPLOAD_MB", "400")} MB')
 
+    if payload.offer_checks:
+        checks = await asyncio.to_thread(comparisons.prepare, payload.offer_checks, None, payload.ad_copy,
+                                         payload.policy_text, payload.notes, payload.manual_transcript,
+                                         payload.model or '', payload.frame_interval_seconds, payload.scene_detection)
+        return await comparisons.dispatch(checks, None, uuid.uuid4().hex, None, media_kind,
+                                          file_name, drive_file.size, drive_file)
     meta = review_meta(
         payload.ad_copy,
         payload.policy_text,
@@ -3666,12 +3739,15 @@ async def complete_chunked_upload(
     batch_item_id: str = Form(''),
     offer_ids: str = Form(''),
     vertical: str = Form(''),
+    offer_checks: str = Form(''),
 ):
     context=workspaces.upload_context(request)
     upload_dir, metadata = read_upload_metadata(upload_id)
     workspaces.check_upload_owner(context, metadata)
     if context:
         policy_text,model,batch_id,batch_item_id,offer_ids='', '', '', '', context['offerId']
+    if metadata.get('comparison_response'):
+        return JSONResponse(metadata['comparison_response'])
     if metadata.get('completed') or (upload_dir / 'status.json').exists():
         return get_status(upload_id)
 
@@ -3682,10 +3758,16 @@ async def complete_chunked_upload(
     if sum(path.stat().st_size for path in chunk_paths) != int(metadata['size']):
         raise HTTPException(409, 'Upload size does not match; restart this upload.')
 
-    snapshot, selected_policy = advertiser_verticals.review_snapshot(context, vertical) if context else (None, None)
-    meta=review_meta(ad_copy, policy_text, notes, manual_transcript, model, frame_interval_seconds, scene_detection, batch_id, batch_item_id, parse_offer_ids(offer_ids), snapshot=snapshot, destination=vertical)
-    meta=meta.model_copy(update={'vertical':parse_review_vertical(vertical or ('auto-insurance' if not context else '')), **({'publisher_id':context['publisherId']} if context else {}),
-        **({'vertical_policy_version':selected_policy['version'], 'vertical_policy_name':selected_policy['name'], 'vertical_uses_default':selected_policy['includeDefault']} if selected_policy else {})})
+    checks = None
+    if isinstance(offer_checks, str) and offer_checks:
+        checks = await asyncio.to_thread(comparisons.prepare, offer_checks, context, ad_copy, policy_text, notes,
+                                         manual_transcript, model, frame_interval_seconds, scene_detection)
+        meta = checks[0][1]
+    else:
+        snapshot, selected_policy = advertiser_verticals.review_snapshot(context, vertical) if context else (None, None)
+        meta=review_meta(ad_copy, policy_text, notes, manual_transcript, model, frame_interval_seconds, scene_detection, batch_id, batch_item_id, parse_offer_ids(offer_ids), snapshot=snapshot, destination=vertical)
+        meta=meta.model_copy(update={'vertical':parse_review_vertical(vertical or ('auto-insurance' if not context else '')), **({'publisher_id':context['publisherId']} if context else {}),
+            **({'vertical_policy_version':selected_policy['version'], 'vertical_policy_name':selected_policy['name'], 'vertical_uses_default':selected_policy['includeDefault']} if selected_policy else {})})
     media_path = upload_dir / str(metadata['file_name'])
     enqueued = False
     try:
@@ -3693,6 +3775,14 @@ async def complete_chunked_upload(
             for chunk_path in chunk_paths:
                 with chunk_path.open('rb') as chunk:
                     shutil.copyfileobj(chunk, output)
+        if checks:
+            result = await comparisons.dispatch(checks, context, upload_id, media_path,
+                                                metadata['media_kind'], metadata['file_name'], metadata['size'])
+            enqueued = True
+            metadata.update(completed=True, comparison_response=json.loads(result.body))
+            (upload_dir / UPLOAD_METADATA_FILE).write_text(json.dumps(metadata), encoding='utf-8')
+            shutil.rmtree(chunks_dir, ignore_errors=True)
+            return result
         (upload_dir / 'request.json').write_text(meta.model_dump_json(indent=2), encoding='utf-8')
         workspaces.claim_submission(context, upload_id)
         record = await enqueue_job(

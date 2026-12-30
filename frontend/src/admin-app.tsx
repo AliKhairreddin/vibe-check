@@ -199,6 +199,8 @@ type UploadPhase = 'pending' | 'uploading' | 'importing' | 'queued' | 'failed';
 
 type BatchItem = {
   id: string;
+  offerLabel?: string;
+  independent?: boolean;
   fileName: string;
   kind: 'creative' | 'ad_copy';
   size: number;
@@ -270,6 +272,9 @@ function loadActiveBatch(): BatchItem[] {
       const kind = item.kind === 'ad_copy' ? 'ad_copy' : 'creative';
       return [{
         id: typeof item.id === 'string' && item.id ? item.id : item.jobId,
+        independent: item.independent === true,
+        offerLabel: typeof item.offerLabel === 'string' ? item.offerLabel : undefined,
+        vertical: typeof item.vertical === 'string' ? item.vertical : undefined,
         batchId: typeof item.batchId === 'string' ? item.batchId : undefined,
         fileName: typeof item.fileName === 'string' && item.fileName ? item.fileName : item.jobId,
         kind,
@@ -577,8 +582,8 @@ function ReviewWorkspace() {
     staleTime: 60_000,
   });
   const labels = useReviewDestinations();
-  // One submission has one compatibility category. The clicked offer determines
-  // it. Only the original workspace IDs are sent to existing batch endpoints.
+  // Keep the original multi-advertiser path for compatible legacy selections.
+  // Different destinations get independent review and approval records.
   const choices = (offersQuery.data ?? []).flatMap(offer => {
     const routes = labels.data?.filter(r => r.clientId === offer.offer_id) ?? [];
     if (!routes.length) return offer.enabled && offer.configured ? [{...offer, id: offer.offer_id,
@@ -590,6 +595,7 @@ function ReviewWorkspace() {
   const selectedOffers = eligibleOffers.filter(o => selectedOfferIds === null
     ? o.verticalId === 'auto-insurance' : selectedOfferIds.has(o.id));
   const selectedVertical = selectedOffers[0]?.verticalId ?? 'auto-insurance';
+  const compare = selectedOffers.some(o => o.verticalId !== selectedVertical);
   const effectiveSelectedOfferIds = new Set(selectedOffers.map(o => o.id));
   const loadingOffers = offersQuery.isLoading || labels.isLoading;
   const offerError = offersQuery.error ?? labels.error;
@@ -613,12 +619,13 @@ function ReviewWorkspace() {
   const submittedItems = batchItems.filter(
     (item): item is BatchItem & { jobId: string } => Boolean(item.jobId)
   );
-  const activeBatchId = batchItems.find((item) => item.batchId)?.batchId;
-  const pollBatch = Boolean(activeBatchId && !isDemo());
+  const batches = new Map(batchItems.flatMap(item => item.batchId ? [[item.batchId, item.offerLabel] as const] : []));
+  const pollBatch = Boolean(batches.size && !isDemo());
   const singleItems = pollBatch ? [] : submittedItems;
   const batchProgress = useQuery({
-    queryKey: ['batch-progress', activeBatchId],
-    queryFn: () => getBatchProgress(activeBatchId!),
+    queryKey: ['batch-progress', ...batches.keys()],
+    queryFn: async (): Promise<Record<string, Status>> =>
+      Object.assign({}, ...await Promise.all(Array.from(batches.keys(), getBatchProgress))),
     enabled: pollBatch && submittedItems.length > 0,
     refetchInterval: (query) => {
       if (isSubmitting) return 1500;
@@ -678,7 +685,7 @@ function ReviewWorkspace() {
   function toggleOffer(id: string) {
     const choice = eligibleOffers.find(o => o.id === id);
     if (!choice) return;
-    const next = new Set(selectedOffers.filter(o => o.verticalId === choice.verticalId).map(o => o.id));
+    const next = new Set(effectiveSelectedOfferIds);
     if (next.has(id)) next.delete(id);
     else next.add(id);
     setSelectedOfferIds(next);
@@ -784,96 +791,93 @@ function ReviewWorkspace() {
           vertical: selectedVertical,
         }));
 
-    setBatchItems(nextItems);
+    // Keep batches homogeneous so Drive retries, releases and share links retain
+    // the correct owner and policy even when multiple offers have one owner.
+    const groups = (compare ? selectedOffers : [undefined]).map((target, index) => {
+      const groupId = index && batchId ? randomId() : batchId;
+      return {
+        target,
+        groupId,
+        ids: target ? [target.offer_id] : selectedOffers.map(o => o.offer_id),
+        items: nextItems.map(item => ({
+          ...item, id: index ? randomId() : item.id, batchId: groupId,
+          independent: !!target || selectedOffers.length === 1,
+          offerLabel: target?.display_name ?? selectedOffers.map(o => o.display_name).join(', '),
+          vertical: target?.verticalId ?? selectedVertical,
+        })),
+      };
+    });
+    setBatchItems(groups.flatMap(group => group.items));
     setIsSubmitting(true);
-
+    const created = new Set<string>();
+    async function fail(item: BatchItem, message: string) {
+      updateBatchItem(item.id, { phase: 'failed', error: message, uploadProgress: 100 });
+      if (item.batchId && created.has(item.batchId)) {
+        try {
+          await reportBatchUploadFailure(item.batchId, item.id, message);
+        } catch (error) {
+          setSubmitError(`Failed to record an upload error in the batch. ${errorMessage(error)}`);
+        }
+      }
+    }
     try {
-      if (batchId) {
+      for (const {groupId, ids, items} of groups) {
+        if (!groupId) continue;
         await createReviewBatch({
-          batch_id: batchId,
-          offer_ids: selectedOffers.map((offer) => offer.offer_id),
+          batch_id: groupId,
+          offer_ids: ids,
           ...(batchSourceLabel ? { source_label: batchSourceLabel } : {}),
-          review_context: buildBatchReviewContext(
-            sharedFields,
-            creativeSource === 'drive' ? selectedDriveId : null,
-            sceneDetection,
-            selectedOffers.map((offer) => offer.offer_id)
-          ),
-          items: nextItems.map((item) => ({
-            item_id: item.id,
-            file_name: item.fileName,
-            media_kind: item.mediaKind,
-            ...(item.driveFileId ? {
-              drive_id: selectedDriveId,
-              drive_file_id: item.driveFileId,
-            } : {}),
-            ...(item.vertical ? { vertical: item.vertical } : {}),
+          review_context: buildBatchReviewContext(sharedFields, creativeSource === 'drive' ? selectedDriveId : null, sceneDetection, ids),
+          items: items.map(item => ({
+            item_id: item.id, file_name: item.fileName, media_kind: item.mediaKind,
+            ...(item.driveFileId ? { drive_id: selectedDriveId, drive_file_id: item.driveFileId } : {}),
+            vertical: item.vertical,
           })),
         });
+        created.add(groupId);
       }
       await runWithConcurrency(nextItems, UPLOAD_CONCURRENCY, async (item, index) => {
         const copyLine = copyOnly ? adCopyLines[index] : undefined;
         const file = copyOnly ? null : files[index] ?? null;
-        const driveFile = item.driveFileId
-          ? driveFiles.find((candidate) => candidate.file_id === item.driveFileId)
-          : undefined;
-        updateBatchItem(item.id, { phase: driveFile ? 'importing' : 'uploading' });
-
+        const driveFile = item.driveFileId ? driveFiles.find(candidate => candidate.file_id === item.driveFileId) : undefined;
+        const children = groups.map(group => group.items[index]);
+        const checks = compare ? groups.map(({target, groupId, items}) => ({
+          id: target!.id, ...(groupId ? {batch_id: groupId, batch_item_id: items[index].id} : {}),
+        })) : undefined;
+        const update = (patch: Partial<BatchItem>) => children.forEach(child => updateBatchItem(child.id, patch));
+        update({ phase: driveFile ? 'importing' : 'uploading' });
         try {
-          const status = driveFile
-            ? await createDriveReview(buildDriveReviewInput(
-                sharedFields,
-                selectedDriveId,
-                driveFile.file_id,
-                sceneDetection,
-                batchId,
-                item.id
-              ))
-            : await createReview(
-                buildReviewForm(
-                  sharedFields,
-                  file,
-                  sceneDetection,
-                  copyLine,
-                  lineKind,
-                  batchId,
-                  item.id
-                ),
-                (progress) => updateBatchItem(item.id, { uploadProgress: progress })
-              );
-          updateBatchItem(item.id, {
-            jobId: status.job_id,
-            phase: 'queued',
-            uploadProgress: 100,
-          });
-          queryClient.setQueryData(['status', status.job_id], status);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          updateBatchItem(item.id, {
-            phase: 'failed',
-            error: message,
-            uploadProgress: 100,
-          });
-          if (batchId) {
-            try {
-              await reportBatchUploadFailure(batchId, item.id, message);
-            } catch (batchError) {
-              setSubmitError(
-                `A failed upload could not be recorded in the batch: ${errorMessage(batchError)}`
-              );
-            }
+          const parent = compare ? undefined : batchId;
+          const body = buildReviewForm(sharedFields, file, sceneDetection, copyLine, lineKind, parent, item.id);
+          if (checks) {
+            body.delete('vertical');
+            body.delete('offer_ids');
+            body.set('offer_checks', JSON.stringify(checks));
           }
+          const result = driveFile
+            ? await createDriveReview({
+                ...buildDriveReviewInput(sharedFields, selectedDriveId, driveFile.file_id, sceneDetection, parent, item.id),
+                ...(checks ? {offer_checks: checks, offer_ids: []} : {}),
+              })
+            : await createReview(body, progress => update({ uploadProgress: progress }));
+          for (const [position, child] of children.entries()) {
+            const check = 'checks' in result ? result.checks.find(row => row.id === checks?.[position].id) : undefined;
+            const status = checks || 'checks' in result ? check?.review : result;
+            if (!status?.job_id) {
+              await fail(child, check?.error ?? 'The offer was not confirmed. Check history before retrying.');
+              continue;
+            }
+            updateBatchItem(child.id, { jobId: status.job_id, phase: 'queued', uploadProgress: 100 });
+            queryClient.setQueryData(['status', status.job_id], status);
+          }
+        } catch (error) {
+          await Promise.all(children.map(child => fail(child, errorMessage(error))));
         }
       });
     } catch (error) {
       const message = errorMessage(error);
       setSubmitError(message);
-      setBatchItems((current) => current.map((item) => ({
-        ...item,
-        error: message,
-        phase: 'failed',
-        uploadProgress: 100,
-      })));
+      await runWithConcurrency(groups.flatMap(group => group.items), UPLOAD_CONCURRENCY, item => fail(item, message));
     } finally {
       setIsSubmitting(false);
       void queryClient.invalidateQueries({ queryKey: ['reviews'] });
@@ -900,9 +904,11 @@ function ReviewWorkspace() {
             <div className="grid gap-3">
               <div className="flex items-center justify-between gap-3">
                 <Label>Offers to review</Label>
-                <Badge variant="outline">
-                  {selectedOffers.length} {selectedOffers.length === 1 ? 'offer' : 'offers'}
-                </Badge>
+                <div className="flex items-center gap-2">
+                  <Button type="button" size="sm" variant="ghost" disabled={!selectedOffers.length || isSubmitting}
+                    onClick={() => { setSelectedOfferIds(new Set()); setSubmitError(''); }}>Clear offers</Button>
+                  <Badge variant="outline">{selectedOffers.length} of {MAX_OFFERS_PER_REVIEW}</Badge>
+                </div>
               </div>
               {loadingOffers ? (
                 <Skeleton className="h-28" />
@@ -920,7 +926,7 @@ function ReviewWorkspace() {
                 />
               )}
               <p className="text-xs leading-5 text-muted-foreground">
-                Each offer uses its own guidelines. Choose multiple offers for the same product. Choosing a different product replaces the selection.
+                Select any combination of offers, including several from one advertiser. Each offer uses its own guidelines.
               </p>
             </div>
 
@@ -1030,7 +1036,7 @@ function ReviewWorkspace() {
                   onChange={(event) => setAdCopyText(event.currentTarget.value)}
                 />
                 <p id="ad-copy-help" className="text-xs leading-5 text-muted-foreground">
-                  Without a creative, each non-empty line becomes a separate job. With
+                  Without a creative, each non-empty line is checked separately. With
                   creatives, the full text is attached to every selected creative.
                 </p>
               </div>
@@ -1108,7 +1114,8 @@ function ReviewWorkspace() {
 
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm text-muted-foreground">
-                {lineKind ? 'Each line gets a separate review.' : submissionHint(creativeCount, adCopyLines.length)}
+                {compare ? `Each item gets ${selectedOffers.length} independent reviews.` :
+                  lineKind ? 'Each line gets a separate review.' : submissionHint(creativeCount, adCopyLines.length)}
               </p>
               <Button
                 type="submit"
@@ -1133,7 +1140,7 @@ function ReviewWorkspace() {
                     : 'Resolving selection…'
                   : isSubmitting
                     ? 'Starting reviews…'
-                    : createButtonLabel(creativeCount || adCopyLines.length)}
+                    : compare ? `Compare ${selectedOffers.length} offers` : createButtonLabel(creativeCount || adCopyLines.length)}
               </Button>
             </div>
           </form>
@@ -1142,23 +1149,21 @@ function ReviewWorkspace() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-xl">Batch progress</CardTitle>
+            <CardTitle className="flex items-center gap-2 text-xl">Batch progress
+              {rows.length > 0 && <Badge variant={failedCount ? 'destructive' : 'secondary'} className="sm:hidden">
+                {failedCount ? `${failedCount} failed` : overallProgress === 100 ? 'Complete' : `${overallProgress}%`}
+              </Badge>}
+            </CardTitle>
             <CardDescription className="max-sm:col-span-2">
               Jobs are submitted in groups of up to {UPLOAD_CONCURRENCY}, without waiting for earlier reviews to finish. Reviews process in parallel as capacity becomes available; additional jobs wait automatically.
             </CardDescription>
-            <CardAction className="max-sm:row-span-1 max-sm:row-start-1">
-              <div className="flex items-center gap-2">
+            <CardAction className={rows.length ? "max-sm:col-start-1 max-sm:col-span-2 max-sm:row-span-1 max-sm:row-start-3 max-sm:justify-self-start" : "max-sm:row-span-1 max-sm:row-start-1"}>
+              <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:h-9">
                 {completeCount > 0 ? <ReleaseButton jobIds={rows.flatMap(({ status }) => status?.status === 'complete' ? [status.job_id] : [])} hasReleased={rows.some(({ status }) => hasReviewReleases(status))} /> : null}
                 {completeCount > 0 ? <ShareButton jobIds={rows.flatMap(({ status }) => status?.status === 'complete' ? [status.job_id] : [])} label="Share batch" /> : null}
-                {activeBatchId ? (
-                  <Link
-                    to="/batches/$batchId"
-                    params={{ batchId: activeBatchId }}
-                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                  >
-                    Batch results
-                  </Link>
-                ) : null}
+                {batches.size === 1 && Array.from(batches.keys()).map(batchId =>
+                  <Link key={batchId} to="/batches/$batchId" params={{batchId}}
+                    className={buttonVariants({ variant: 'outline', size: 'sm' })}>Batch results</Link>)}
                 {rows.length ? (
                   <Button
                     type="button"
@@ -1171,7 +1176,7 @@ function ReviewWorkspace() {
                   </Button>
                 ) : null}
                 {rows.length ? (
-                  <Badge
+                  <Badge className="max-sm:hidden"
                     variant={
                       failedCount ? 'destructive' : overallProgress === 100
                         ? 'secondary'
@@ -1193,6 +1198,11 @@ function ReviewWorkspace() {
           <CardContent className="grid gap-4">
             {rows.length ? (
               <>
+                {batches.size > 1 && <div className="flex flex-wrap gap-2">
+                  {Array.from(batches, ([batchId, name]) => <Link key={batchId} to="/batches/$batchId" params={{batchId}}
+                    className={buttonVariants({ variant: 'outline', size: 'sm', className: 'max-w-full' })}>
+                    <span className="truncate">{name} results</span></Link>)}
+                </div>}
                 <Progress value={overallProgress}>
                   <ProgressLabel>
                     {completeCount} complete · {pendingCount} in progress
@@ -1212,12 +1222,12 @@ function ReviewWorkspace() {
                   <Table>
                     <TableHeader className="sticky top-0 z-10 bg-muted">
                       <TableRow>
-                        <TableHead>Creative</TableHead>
-                        <TableHead className="w-36">Vertical</TableHead>
-                        <TableHead className="w-28">Type</TableHead>
+                        <TableHead className="min-w-24 sm:min-w-40">Creative</TableHead>
+                        <TableHead className="w-44 min-w-32">Offer</TableHead>
+                        <TableHead className="hidden w-28 sm:table-cell">Type</TableHead>
                         <TableHead className="w-36">Status</TableHead>
                         <TableHead className="min-w-72">Progress</TableHead>
-                        <TableHead className="w-32 text-right">Action</TableHead>
+                        <TableHead className="w-64 min-w-64 text-right">Action</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -1309,14 +1319,15 @@ const BatchRow = React.memo(function BatchRow({
         ) : null}
       </TableCell>
       <TableCell>
-        <Badge variant="outline" className="text-[10px]">
-          {historyVerticalLabel(item.vertical ?? status?.vertical ?? 'auto-insurance')}
+        <Badge variant="outline" className="h-auto min-w-fit max-w-44 truncate text-xs" title={item.offerLabel}>
+          {item.offerLabel ?? historyVerticalLabel(item.vertical ?? status?.vertical ?? 'auto-insurance')}
         </Badge>
       </TableCell>
-      <TableCell className="text-xs text-muted-foreground">
+      <TableCell className="hidden text-xs text-muted-foreground sm:table-cell">
         {item.kind === 'ad_copy' ? 'Ad copy' : formatBytes(item.size)}
       </TableCell>
-      <TableCell><StatusBadge status={displayStatus} /></TableCell>
+      <TableCell><StatusBadge status={item.independent && status?.status === 'complete' && status.report_ready
+        ? status.overall_status ?? displayStatus : displayStatus} /></TableCell>
       <TableCell>
         <Progress value={progress}>
           <ProgressLabel className="truncate">{message}</ProgressLabel>
@@ -3802,7 +3813,7 @@ function buildDriveReviewInput(
     frame_interval_seconds: Number.isFinite(frameInterval) ? frameInterval : 1,
     scene_detection: sceneDetection,
     offer_ids: offerIds,
-    vertical: value('vertical') === 'home-insurance' ? 'home-insurance' as const : 'auto-insurance' as const,
+    vertical: value('vertical') || 'auto-insurance',
     ...(batchId && batchItemId ? { batch_id: batchId, batch_item_id: batchItemId } : {}),
   };
 }

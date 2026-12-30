@@ -102,6 +102,35 @@ class ApiBatchJobInput(BaseModel):
         return self
 
 
+class ComparisonSelection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    offer_ids: list[str] = Field(min_length=2, max_length=10,
+        description='Distinct offer IDs from GET /api/v1/offers?expand=true. Each creative and offer counts as one review.')
+
+    @field_validator('offer_ids')
+    @classmethod
+    def validate_offers(cls, ids):
+        if len(set(ids)) != len(ids) or any(not re.fullmatch(r'[a-z0-9][a-z0-9_:-]{0,159}', i) for i in ids):
+            raise ValueError('Select distinct IDs from the expanded offers list.')
+        return ids
+
+
+class ApiComparisonInput(ComparisonSelection, ApiCreativeInput):
+    pass
+
+
+class ApiComparisonBatchInput(ComparisonSelection):
+    creatives: list[ApiCreativeInput] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
+
+    @model_validator(mode='after')
+    def check_size(self):
+        if len(self.creatives) * len(self.offer_ids) > MAX_BATCH_ITEMS:
+            raise ValueError(f'At most {MAX_BATCH_ITEMS} creative and offer combinations per batch.')
+        if len({c.asset_id for c in self.creatives}) != len(self.creatives):
+            raise ValueError('Each asset_id must be unique within a batch.')
+        return self
+
+
 class ApiStatusColorsInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     asset_id: str | None = Field(default=None, min_length=1, max_length=200)
@@ -157,6 +186,18 @@ class ApiBatchJobResponse(BaseModel):
     assets: list[ApiAssetCard]
     offer_id: str
     offer_name: str
+    progress: int
+    status_url: str
+    created_at: int
+
+
+class ApiComparisonResponse(BaseModel):
+    job_id: str
+    status: ApiExecutionStatus
+    total: int
+    counts: dict[ApiExecutionStatus, int]
+    assets: list[ApiAssetCard]
+    offer_ids: list[str]
     progress: int
     status_url: str
     created_at: int

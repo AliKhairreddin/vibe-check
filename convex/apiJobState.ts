@@ -59,7 +59,7 @@ export function assetCard(link: Doc<"apiReviewLinks">) {
     job_id: link.batchId ?? link.jobId,
     review_id: link.jobId,
     creative_name: link.creativeName ?? null,
-    offer_id: link.requestedOfferId ?? null,
+    offer_id: (link.comparisonTarget ? link.routeId : link.requestedOfferId) ?? null,
     offer_name: link.offerName ?? null,
     status,
     color: ready ? link.resultColor ?? null : null,

@@ -52,6 +52,8 @@ for (const source of ['ad copy', 'uploaded files']) {
     await expect(auto).toHaveAttribute('aria-pressed','true');
     await home.click();
     await expect(home).toHaveAttribute('aria-pressed','true');
+    await expect(auto).toHaveAttribute('aria-pressed','true');
+    await auto.click();
     await expect(auto).toHaveAttribute('aria-pressed','false');
     if (source === 'ad copy') {
       await page.getByLabel('Ad copy / platform captions').fill(items.join('\n'));
@@ -65,7 +67,7 @@ for (const source of ['ad copy', 'uploaded files']) {
     await expect.poll(() => Object.fromEntries(submissions)).toEqual(Object.fromEntries(items.map(item => [item, 'home-insurance'])));
     expect(batchItems.map(item => item.vertical)).toEqual(['home-insurance', 'home-insurance']);
     const progress = page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Progress' }) });
-    for (const item of items) await expect(progress.getByRole('row').filter({ hasText: item })).toContainText('Home Insurance');
+    for (const item of items) await expect(progress.getByRole('row').filter({ hasText: item })).toContainText('Home Coverage Pro');
   });
 }
 

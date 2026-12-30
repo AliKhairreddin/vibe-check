@@ -311,6 +311,23 @@ export function ApiDocsPage({ embedded = false }: { embedded?: boolean }) {
           <h2 className="font-heading text-2xl font-semibold tracking-tight">Submit creatives for one offer</h2>
         </div>
         <CodeBlock code={jobExample} />
+        <h3 className="text-lg font-semibold">Compare the same creative across offers</h3>
+        <p className="text-sm leading-6 text-muted-foreground">
+          Get the IDs available to your key with <code>GET /offers?expand=true</code>. Send 2–10 distinct IDs in
+          <code> offer_ids</code> and omit <code>offer_name</code>. You can choose several offers from the same advertiser.
+          This example uses Digital Nudge’s Auto Coverage Pro and Home Coverage Pro.
+        </p>
+        <CodeBlock code={`curl -X POST '${baseUrl}/jobs' \\
+  -H 'Authorization: Bearer YOUR_API_KEY' \\
+  -H 'Content-Type: application/json' \\
+  -H 'Idempotency-Key: comparison-001' \\
+  --data '{"offer_ids":["offer:acp","directory:hcp"],"asset_id":"asset_12345","creative_name":"Monday Creative","media_url":"https://cdn.example.com/creative.mp4"}'`} />
+        <p className="text-sm leading-6 text-muted-foreground">
+          Each creative and offer pair counts as one review, up to 300 per request. Poll <code>status_url</code>.
+          Each item in <code>assets</code> has its own <code>offer_id</code>, <code>review_id</code>, color and <code>result_url</code>.
+          Follow that exact URL to retrieve the matching result. You can also send <code>offer_ids</code> as a JSON array
+          string with a file or ad copy on <code>POST /reviews</code> or when completing a chunked upload.
+        </p>
         <div className="grid gap-3 sm:grid-cols-3">
           <Card>
             <CardHeader>

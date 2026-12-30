@@ -623,7 +623,12 @@ export default defineSchema({
     .index("by_key_id", ["keyId"])
     .index("by_partner_id", ["partnerId"])
     .index("by_token_hash", ["tokenHash"]),
+  // One immutable request per offer, shared by all its assets in this batch.
+  apiJobTargets: defineTable({
+    batchId: v.string(), routeId: v.string(), requestMeta: v.string(),
+  }).index("by_batch", ["batchId"]),
   apiJobBatches: defineTable({
+    comparisonIds: v.optional(v.array(v.string())),
     batchId: v.string(),
     partnerId: v.string(),
     idempotencyKey: v.optional(v.string()),
@@ -638,6 +643,8 @@ export default defineSchema({
     .index("by_batch_id", ["batchId"])
     .index("by_partner_id_and_idempotency_key", ["partnerId", "idempotencyKey"]),
   apiReviewLinks: defineTable({
+    comparisonTarget: v.optional(v.id("apiJobTargets")),
+    comparisonGroup: v.optional(v.string()),
     apiKeyId: v.string(),
     batchId: v.optional(v.string()),
     batchPosition: v.optional(v.number()),

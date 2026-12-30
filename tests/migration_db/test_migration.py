@@ -122,6 +122,7 @@ def check_self_service_offers(call):
     assert preview(a).official_guidelines == original.official_guidelines
     b = save(name='Another Auto 2', newSet=new('Distinct auto rules','Only use these rules.'), approval='manual')['id']
     assert a != b
+    check_comparison(call, a, b)
     assert preview(b).official_guidelines == 'Only use these rules.'
     assert preview(b).review_category == 'auto-insurance'
     assert build_review_evidence('copy_only', ReviewRequestMeta(vertical=b), '', [], {}, [], [], None, '', preview(b))['offer']['vertical']=='auto-insurance'
@@ -206,3 +207,156 @@ def check_self_service_offers(call):
          newSet=new('Updated ACP guidelines','Auto only.'))
     assert advertiser_verticals.review_snapshot(dict(clientId='acp',offerId='acp'),'auto-insurance')[0][0][0].official_guidelines=='Auto only.'
     assert homeBefore.official_guidelines==advertiser_verticals.review_snapshot(dict(clientId='acp',offerId='acp'),'home-insurance')[0][0][0].official_guidelines
+
+
+def check_comparison(call, first, second):
+    """Exercise partner admission and worker claims on the disposable database only."""
+    import secrets
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.review_pipeline.partner_api import hash_api_token
+    from app import comparisons
+    assert urlsplit(storage.CONVEX_URL).hostname == '127.0.0.1'
+    client = 'kissterra'
+    publisher = 'digital-nudge-kissterra'
+    call('mutation', 'workspaces:setupDigitalNudge', dict(inviteHash='local-only'))
+    call('mutation', 'workspaces:acceptInvite', dict(inviteHash='local-only', passwordHash='fixture-only'))
+    args = dict(clientId=client, publisherId=publisher)
+    ids = ['a' * 32, 'b' * 32]
+    checks = [dict(jobId=i, verticalId=t) for i,t in zip(ids, [first, second])]
+    with pytest.raises(RuntimeError):
+        call('mutation', 'workspaces:claimComparison', dict(**args, checks=[checks[0], dict(jobId=ids[1], verticalId='missing')]))
+    assert not call('query', 'workspaces:getSubmission', dict(clientId=client, jobId=ids[0]))
+    call('mutation', 'workspaces:claimComparison', dict(**args, checks=checks))
+    for i in ids:
+        assert call('query', 'workspaces:getSubmission', dict(clientId=client, jobId=i))['publisherId']==publisher
+    # The admin can mix a canonical Auto, a second Auto, and a different advertiser's Home.
+    plan = comparisons.prepare('[{"id":"offer:kissterra"},{"id":"'+second+'"},{"id":"directory:hcp"}]',
+                               None, 'copy', '', '', '', '', 1, False)
+    assert [meta.primary_offer_id for _,meta in plan] == ['kissterra','kissterra','acp']
+    assert [meta.vertical for _,meta in plan] == ['auto-insurance',second,'home-insurance']
+    assert len({meta.comparison_group for _,meta in plan})==1
+
+    token = 'vc_live_' + secrets.token_hex(32)
+    partner = 'partner_'+'a'*32
+    call('mutation','apiPartners:upsert',dict(partnerId=partner,allowedOfferIds=[client],allowCustomPolicy=False,
+        concurrentReviewLimit=4,description='Local comparison fixture',maxUploadMb=10,monthlyReviewLimit=4,
+        name='Local test',retentionDays=30,status='active',unlimitedConcurrency=False,unlimitedReviews=False))
+    call('mutation','apiPartners:issueKey',dict(name='Local test',partnerId=partner,keyId='key_'+'a'*32,
+        prefix=token[:12],tokenHash=hash_api_token(token),scopes=['reviews:read','reviews:create','evidence:read']))
+    http = TestClient(app, headers={'authorization':'Bearer '+token})
+    offers = http.get('/api/v1/offers?expand=true').json()['data']
+    assert {o['advertiser_id'] for o in offers}=={client}
+    legacy = http.get('/api/v1/offers').json()['data']
+    assert [o['offer_id'] for o in legacy]==[client]
+    keys=['offer:kissterra',second]
+    creative=dict(asset_id='one',creative_name='HOME.png',media_url='https://cdn.example.com/test.png')
+    payload=dict(**creative,offer_ids=keys)
+    def post(data, key='local-1'):
+        return http.post('/api/v1/jobs',json=data,headers={'Idempotency-Key':key})
+    for bad,status in [([second,second],422),([second,'directory:hcp'],403),([client,keys[0]],422)]:
+        assert post(dict(**creative,offer_ids=bad)).status_code==status
+    assert post(dict(**payload,offer_name=client)).status_code==422
+    response=post(payload)
+    assert response.status_code==202, response.text
+    body=response.json()
+    assert [r['offer_id'] for r in body['assets']]==keys
+    assert len({r['review_id'] for r in body['assets']})==2
+    assert len({r['result_url'] for r in body['assets']})==2
+    assert post(payload).json()==body==http.get(body['status_url']).json()
+    assert post(dict(**creative,offer_ids=[first,second])).status_code==409
+    assert post(dict(offer_ids=[first,second],creatives=[creative,dict(creative,asset_id='two')]),'large').status_code==429
+    second_batch=post(dict(offer_ids=[first,second],creatives=[creative]),'local-2')
+    assert second_batch.status_code==202, second_batch.text
+    assert post(payload,'local-3').status_code==429
+    claimed={}
+    for _ in range(4):
+        claim=call('mutation','apiJobs:claim',{})
+        meta=ReviewRequestMeta.model_validate_json(claim['request_meta'])
+        claimed[claim['job_id']]=(meta,claim['comparison_group'])
+    assert call('mutation','apiJobs:claim',{}) is None
+    pair = [claimed[r['review_id']] for r in body['assets']]
+    assert pair[0][1]==pair[1][1]
+    assert pair[0][0].vertical=='auto-insurance'
+    assert pair[1][0].vertical==second
+    assert pair[0][0].offer_profiles[0].official_guidelines!=pair[1][0].offer_profiles[0].official_guidelines
+    assert pair[1][0].offer_profiles[0].official_guidelines=='Only use these rules.'
+
+    # Direct media and copy comparisons share the admission/usage contract and
+    # preserve independent ownership, while allowing the normal recovery queue.
+    import json
+    from unittest.mock import patch
+    from app import main
+    from app.review_pipeline.models import JobStatus
+    call('mutation','apiPartners:upsert',dict(partnerId=partner,allowedOfferIds=[client],allowCustomPolicy=False,
+        concurrentReviewLimit=20,description='Local comparison fixture',maxUploadMb=10,monthlyReviewLimit=20,
+        name='Local test',retentionDays=30,status='active',unlimitedConcurrency=False,unlimitedReviews=False))
+    seen={}
+    async def capture(job_id, path, kind, meta, name, **kwargs):
+        assert job_id not in seen
+        if path:
+            assert path.read_bytes()==b'fixture'
+        seen[job_id]=meta
+        return storage.set_status(job_id, JobStatus.queued, 0, 'Queued', name, kwargs.get('file_size'),
+            meta.has_ad_copy, bool(path), offer_ids=meta.offer_ids, primary_offer_id=meta.primary_offer_id, vertical=meta.vertical)
+    with patch.object(main,'enqueue_job',capture):
+        params=dict(offer_ids=json.dumps(keys),external_id='copy',ad_copy='Example ad copy')
+        headers={'Idempotency-Key':'local-copy'}
+        res=http.post('/api/v1/reviews',data=params,headers=headers)
+        assert res.status_code==202, res.text
+        direct=res.json()
+        assert [r['offer_id'] for r in direct['assets']]==keys
+        assert {r['review_id'] for r in direct['assets']}==set(seen)
+        assert http.post('/api/v1/reviews',data=params,headers=headers).json()['job_id']==direct['job_id']
+        assert http.post('/api/v1/reviews',data=dict(params,ad_copy='Different'),headers=headers).status_code==409
+        assert len(seen)==2
+        assert http.post('/api/v1/reviews',data=dict(params,policy_text='Override')).status_code==403
+        file=http.post('/api/v1/reviews',data=params,files={'creative':('test.png',b'fixture','image/png')})
+        assert file.status_code==202,file.text
+        assert len(seen)==4
+        start=http.post('/api/v1/uploads',json=dict(file_name='file.png',content_type='image/png',size=7))
+        assert start.status_code==201,start.text
+        url='/api/v1/uploads/'+start.json()['upload_id']
+        assert http.put(url+'/chunks/0',content=b'fixture').status_code==200
+        chunk=http.post(url+'/complete',data=params)
+        assert chunk.status_code==202,chunk.text
+        assert chunk.json()['job_id']==http.post(url+'/complete',data=params).json()['job_id']
+        assert len(seen)==6
+        assert call('mutation','apiJobs:claim',{}) is None
+        assert len({m.comparison_group for m in seen.values()})==3
+        assert all(m.api_partner_id==partner and m.api_external_id=='copy' for m in seen.values())
+        for row in direct['assets']:
+            m=seen[row['review_id']]
+            assert m.vertical==('auto-insurance' if row['offer_id']==keys[0] else second)
+            assert m.offer_profiles[0].display_name==row['offer_name']
+            assert call('query','apiJobs:getAsset',dict(partnerId=partner,assetId='copy',reviewId=row['review_id']))['offer_id']==row['offer_id']
+        # Test web upload and operator policy isolation on the actual HTTP handlers.
+        with patch.object(main, 'authenticate_client', return_value=dict(role='publisher',username='fixture',
+                          portal_ids=[client],publisher_id=publisher)):
+            targets=json.dumps([dict(id='auto-insurance'),dict(id=second)])
+            result=http.post('/api/client/kissterra/reviews',data=dict(ad_copy='Test',offer_checks=targets,
+                model='forged',policy_text='forged',offer_ids='acp'))
+            assert result.status_code==200,result.text
+            for check in result.json()['checks']:
+                m=seen[check['review']['job_id']]
+                assert m.publisher_id==publisher and m.vertical==check['id']
+                assert not m.model and not m.policy_text and m.primary_offer_id=='kissterra'
+        assert len(seen)==8
+
+        # Two different outcomes on one asset must have distinct retrieval URLs
+        # even after a later submission has reused its external asset ID.
+        for row, color in zip(direct['assets'], ['green', 'red']):
+            job_id=row['review_id']
+            item=dict(offer_id=client,offer_name=row['offer_name'],overall_status=color,
+                      summary=row['offer_name']+' decision',findings=[])
+            storage.set_report(job_id,dict(**item,primary_offer_id=client,schema_version=2,offer_results=[item]))
+            storage.set_status(job_id,JobStatus.complete,100,'Complete')
+            result=http.get(row['result_url'])
+            assert result.status_code==200,result.text
+            assert result.json()['result']['offer_id']==row['offer_id']
+            assert result.json()['result']['overall_status']==color
+            assert result.json()['result']['summary']==item['summary']
+            assert storage.get_status(job_id).overall_status==color
+        status=http.get(direct['status_url']).json()
+        assert [r['color'] for r in status['assets']]==['green','red']
+        assert status['counts']['completed']==2

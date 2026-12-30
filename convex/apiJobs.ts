@@ -1,6 +1,7 @@
-import { isOfferKey } from './offerRoutes.ts';
+import { isOfferKey, routeById } from './offerRoutes.ts';
 import { MAX_BATCH_ITEMS } from "../shared/reviewLimits.ts";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
+import { selectedVertical } from "./verticals.ts";
 import { mutation, query, type QueryCtx } from "./_generated/server.js";
 import type { Doc } from "./_generated/dataModel";
 import { assetCard, assertApiLease, executionStatus } from "./apiJobState.ts";
@@ -24,7 +25,7 @@ async function batchResponse(ctx: QueryCtx, batch: Doc<"apiJobBatches">) {
     : counts.queued === batch.total ? "queued" : "processing";
   return {
     job_id: batch.batchId, status, total: batch.total, counts, assets,
-    offer_id: batch.offerId, offer_name: batch.offerName,
+    ...(batch.comparisonIds ? {offer_ids: batch.comparisonIds} : {offer_id: batch.offerId, offer_name: batch.offerName}),
     progress: Math.floor(assets.reduce((sum, asset) => sum + asset.progress, 0) / batch.total),
     status_url: `/api/v1/jobs/${batch.batchId}`, created_at: batch.createdAt,
   };
@@ -35,12 +36,24 @@ export const submit = mutation({
     secret: v.string(), partnerId: v.string(), apiKeyId: v.string(), batchId: v.string(),
     idempotencyKey: v.optional(v.string()), requestHash: v.string(),
     offerId: v.string(), offerName: v.string(), routeId: v.optional(v.string()), requestMeta: v.string(), maxBytes: v.number(),
+    upload: v.optional(v.object({fileName: v.string(), fileSize: v.number(), hasAdCopy: v.boolean(),
+      mediaKind: v.union(v.literal("image"), v.literal("video"), v.literal("copy_only"))})),
+    targets: v.optional(v.array(v.object({
+      id: v.string(), workspace: v.string(), name: v.string(), vertical: v.string(), requestMeta: v.string(),
+    }))),
     creatives: v.array(v.object({ jobId: v.string(), assetId: v.string(), creativeName: v.string(), mediaUrl: v.string() })),
   },
   returns: v.any(),
   handler: async (ctx, args) => {
     requireSecret(args.secret);
-    if (!args.creatives.length || args.creatives.length > MAX_BATCH_ITEMS
+    if (args.upload && (!args.targets || args.creatives.length !== 1 || args.upload.fileSize > args.maxBytes))
+      throw new ConvexError("Invalid comparison upload");
+    const total = args.creatives.length * (args.targets?.length ?? 1);
+    if (args.targets && (args.targets.length < 2 || args.targets.length > 10 ||
+        new Set(args.targets.map(t => t.id)).size !== args.targets.length ||
+        args.targets.some(t => !t.requestMeta || new TextEncoder().encode(t.requestMeta).length > 650_000)))
+      throw new ConvexError("Invalid comparison targets");
+    if (!args.creatives.length || total > MAX_BATCH_ITEMS
       || new Set(args.creatives.map(c => c.assetId)).size !== args.creatives.length
       || new TextEncoder().encode(args.requestMeta).length > 650_000
       || !/^batch_[0-9a-f]{32}$/.test(args.batchId)) throw new Error("Invalid batch submission");
@@ -52,6 +65,9 @@ export const submit = mutation({
     if (!partner || partner.status !== "active" || !key || key.status !== "active"
       || (key.expiresAt !== undefined && key.expiresAt <= now)) throw new Error("API credentials are no longer active");
     if (key.partnerId !== args.partnerId || !key.scopes.includes("reviews:create")) throw new Error("API key is not permitted to create reviews");
+    if (args.targets && partner.allowedOfferIds.length &&
+        args.targets.some(t => !partner.allowedOfferIds.includes(t.workspace)))
+      throw new ConvexError("Offer is not permitted for this API partner");
     // Also protects transport retries when the caller omitted Idempotency-Key.
     const existingBatch = await ctx.db.query("apiJobBatches")
       .withIndex("by_batch_id", q => q.eq("batchId", args.batchId)).unique();
@@ -64,9 +80,15 @@ export const submit = mutation({
       const duplicate = await ctx.db.query("apiJobBatches")
         .withIndex("by_partner_id_and_idempotency_key", q => q.eq("partnerId", args.partnerId).eq("idempotencyKey", args.idempotencyKey)).unique();
       if (duplicate) {
-        if (duplicate.requestHash !== args.requestHash) throw new Error("Idempotency-Key was already used with a different batch payload");
+        if (duplicate.requestHash !== args.requestHash) throw new ConvexError("Idempotency-Key was already used with a different batch payload");
         return batchResponse(ctx, duplicate);
       }
+    }
+    for (const target of args.targets ?? []) {
+      const route = await routeById(ctx, target.id);
+      if (!route || route.clientId !== target.workspace || route.verticalId !== target.vertical ||
+          !(await selectedVertical(ctx, target.workspace, target.vertical))?.enabled)
+        throw new ConvexError("This offer is no longer available. Choose another offer.");
     }
     if (partner.allowedOfferIds.length && !partner.allowedOfferIds.includes(args.offerId)) throw new Error("Offer is not permitted for this API partner");
     if (args.maxBytes > partner.maxUploadMb * 1024 * 1024 || args.maxBytes <= 0) throw new Error("Invalid media size limit");
@@ -74,33 +96,50 @@ export const submit = mutation({
       const active = await ctx.db.query("apiReviewLinks")
         .withIndex("by_partner_id_and_status_and_created_at", q => q.eq("partnerId", args.partnerId).eq("status", "active"))
         .take(partner.concurrentReviewLimit);
-      if (active.length + args.creatives.length > partner.concurrentReviewLimit) throw new Error("Concurrent review limit reached for this batch");
+      if (active.length + total > partner.concurrentReviewLimit) throw new ConvexError("Concurrent review limit reached for this batch");
     }
     const monthKey = new Date(now).toISOString().slice(0, 7);
     const usage = await ctx.db.query("apiMonthlyUsage")
       .withIndex("by_partner_id_and_month_key", q => q.eq("partnerId", args.partnerId).eq("monthKey", monthKey)).unique();
-    const reviewsCreated = (usage?.reviewsCreated ?? 0) + args.creatives.length;
-    if (!partner.unlimitedReviews && reviewsCreated > partner.monthlyReviewLimit) throw new Error("Monthly review limit reached for this batch");
+    const reviewsCreated = (usage?.reviewsCreated ?? 0) + total;
+    if (!partner.unlimitedReviews && reviewsCreated > partner.monthlyReviewLimit) throw new ConvexError("Monthly review limit reached for this batch");
     const batch = {
       batchId: args.batchId, partnerId: args.partnerId, idempotencyKey: args.idempotencyKey,
       requestHash: args.requestHash, offerId: args.offerId, offerName: args.offerName,
-      requestMeta: args.requestMeta, maxBytes: args.maxBytes, total: args.creatives.length, createdAt: now,
+      requestMeta: args.requestMeta, maxBytes: args.maxBytes, total, createdAt: now,
+      ...(args.targets ? {comparisonIds: args.targets.map(t => t.id)} : {}),
     };
     const batchDocId = await ctx.db.insert("apiJobBatches", batch);
-    for (const [position, creative] of args.creatives.entries()) {
+    const targets = args.targets ? await Promise.all(args.targets.map(async t => ({
+      workspace: t.workspace, name: t.name, id: t.id, vertical: t.vertical,
+      ref: await ctx.db.insert("apiJobTargets", {batchId: args.batchId, routeId: t.id, requestMeta: t.requestMeta}),
+    }))) : [{workspace: args.offerId, name: args.offerName, id: args.routeId, vertical: args.routeId, ref: undefined}];
+    for (let position = 0; position < total; position++) {
+      const creative = args.creatives[Math.floor(position / targets.length)];
+      const target = targets[position % targets.length];
+      const jobId = position % targets.length ? crypto.randomUUID().replaceAll("-", "") : creative.jobId;
       await ctx.db.insert("apiReviewLinks", {
         apiKeyId: key.keyId, partnerId: args.partnerId, batchId: args.batchId, batchPosition: position,
-        jobId: creative.jobId, externalId: creative.assetId, creativeName: creative.creativeName,
-        fileName: creative.creativeName, mediaKind: "remote", mediaUrl: creative.mediaUrl,
-        requestedOfferId: args.offerId, routeId:args.routeId, offerName: args.offerName, status: "active", executionStatus: "queued",
-        queueManaged: true, availableAt: now, attempts: 0, progress: 0, reportReady: false,
+        jobId, externalId: creative.assetId, creativeName: creative.creativeName,
+        ...(args.upload
+          ? {fileName: args.upload.fileName, mediaKind: args.upload.mediaKind, fileSize: args.upload.fileSize}
+          : {fileName: creative.creativeName, mediaKind: "remote", mediaUrl: creative.mediaUrl,
+             queueManaged: true, availableAt: now, attempts: 0}),
+        requestedOfferId: target.workspace, routeId: target.id, offerName: target.name,
+        ...(target.ref ? {comparisonTarget: target.ref, comparisonGroup: creative.jobId} : {}),
+        status: "active", executionStatus: "queued",
+        progress: 0, reportReady: false,
         message: "Queued for processing", createdAt: now, updatedAt: now,
       });
       await ctx.db.insert("reviews", {
         historySource: `api:${args.partnerId}`, historySourceKind: "api",
         releasedOfferIds: [],
-        jobId: creative.jobId, apiBatchId: args.batchId, fileName: creative.creativeName,
-        offerIds: [args.offerId], vertical:args.routeId, primaryOfferId: args.offerId, hasCreative: true, hasAdCopy: false,
+        // Direct uploads use the normal manifest recovery path. Only remote
+        // jobs belong to the leased downloader queue.
+        jobId, ...(args.upload ? {fileName: args.upload.fileName, fileSize: args.upload.fileSize}
+                                : {apiBatchId: args.batchId, fileName: creative.creativeName}),
+        offerIds: [target.workspace], vertical: target.vertical, primaryOfferId: target.workspace,
+        hasCreative: args.upload?.mediaKind !== 'copy_only', hasAdCopy: args.upload?.hasAdCopy ?? false,
         status: "queued", progress: 0, message: "Queued for processing", reportReady: false, createdAt: now, updatedAt: now,
       });
     }
@@ -128,7 +167,7 @@ async function findAsset(ctx: QueryCtx, partnerId: string, assetId: string, offe
   const links = offerId ? await ctx.db.query("apiReviewLinks")
     .withIndex("by_partner_asset_route", q => {
       const match=q.eq("partnerId",partnerId).eq("externalId",assetId);
-      return isOfferKey(offerId) ? match.eq("routeId",offerId) : match.eq("routeId",undefined).eq("requestedOfferId",offerId);
+      return isOfferKey(offerId) || offerId.includes(':') ? match.eq("routeId",offerId) : match.eq("routeId",undefined).eq("requestedOfferId",offerId);
     }).order("desc").take(1)
     : await ctx.db.query("apiReviewLinks")
       .withIndex("by_partner_id_and_external_id", q => q.eq("partnerId", partnerId).eq("externalId", assetId)).order("desc").take(1);
@@ -153,7 +192,9 @@ export const getAsset = query({
   handler: async (ctx, args) => {
     requireSecret(args.secret);
     const link = await findAsset(ctx, args.partnerId, args.assetId, args.offerId, args.reviewId);
-    return link && link.status !== "deleted" ? cardWithLegacyPreview(ctx, link) : null;
+    if (!link || link.status === "deleted") return null;
+    const card = await cardWithLegacyPreview(ctx, link);
+    return link.comparisonTarget ? {...card, workspace: link.requestedOfferId} : card;
   },
 });
 
@@ -235,11 +276,15 @@ export const claim = mutation({
       }
       const batch = await ctx.db.query("apiJobBatches").withIndex("by_batch_id", q => q.eq("batchId", link.batchId!)).unique();
       if (!batch || !link.mediaUrl) throw new Error("Durable API job payload is missing");
+      const target = link.comparisonTarget && await ctx.db.get(link.comparisonTarget);
+      if (link.comparisonTarget && (!target || target.batchId !== batch.batchId || target.routeId !== link.routeId))
+        throw new Error("Missing comparison policy");
       const leaseId = crypto.randomUUID();
       await ctx.db.patch(link._id, { leaseId, attempts, availableAt: now + LEASE_MS, executionStatus: "processing", reportReady: false,
         resultColor: undefined, findingCount: undefined, progress: 0, message: "Downloading creative", updatedAt: now });
       return { job_id: link.jobId, asset_id: link.externalId, creative_name: link.creativeName, media_url: link.mediaUrl,
-        request_meta: batch.requestMeta, max_bytes: batch.maxBytes, lease_id: leaseId, attempts };
+        ...(link.comparisonGroup ? {comparison_group: link.comparisonGroup} : {}),
+        request_meta: target?.requestMeta ?? batch.requestMeta, max_bytes: batch.maxBytes, lease_id: leaseId, attempts };
     }
     return null;
   },

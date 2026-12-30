@@ -28,7 +28,7 @@ async function layouts(page:Page,name:string) {
   await page.keyboard.press('Escape');
 }
 
-test('Digital Nudge operations can compare Auto and Home totals and select only matching offers per upload',async ({page})=>{
+test('Digital Nudge operations can compare Auto and Home totals and explicitly clear or combine selected offers',async ({page})=>{
   await page.setViewportSize({width:1920,height:1080});
   await page.route('**/api/admin/session',r=>r.fulfill({json:{role:'owner',username:'owner',authorized:true,can_manage_settings:true}}));
   await page.route('**/api/offers/catalog',r=>r.fulfill({json:{offers:clients.map((offer_id,i)=>({offer_id,display_name:companies[i],enabled:true,configured:true,is_default:i===0,version:6}))}}));
@@ -60,6 +60,10 @@ test('Digital Nudge operations can compare Auto and Home totals and select only 
   const expand=page.getByRole('button',{name:'Expand navigation'});
   if (await expand.isVisible()) await expand.click();
   await page.getByRole('button',{name:'This computer'}).click();
+  await page.getByRole('button',{name:/Include Home Coverage Pro/}).click();
+  await page.getByRole('button',{name:/Include Kissterra Home/}).click();
+  await expect(page.getByRole('button',{name:/Exclude .* in this review/})).toHaveCount(6);
+  await page.getByRole('button',{name:'Clear offers'}).click();
   await page.getByRole('button',{name:/Include Home Coverage Pro/}).click();
   await page.getByRole('button',{name:/Include Kissterra Home/}).click();
   await expect(page.getByRole('button',{name:/Exclude .* in this review/})).toHaveCount(2);

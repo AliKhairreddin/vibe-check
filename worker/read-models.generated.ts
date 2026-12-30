@@ -55,6 +55,7 @@ export const readModels: Record<string, ResponseSchema> = {
   } },
   "JobRecord": { type: "object", properties: {
     "job_id": {"type": "string"},
+    "overall_status": {"anyOf": [{"enum": ["green", "yellow", "red"], "type": "string"}, {"type": "null"}], "default": null},
     "file_name": {"default": "", "type": "string"},
     "file_size": {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": null},
     "status": {"$ref": "#/$defs/JobStatus", "default": "queued"},

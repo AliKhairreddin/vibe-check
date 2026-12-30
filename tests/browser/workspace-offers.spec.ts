@@ -234,3 +234,75 @@ test('the agency portal does not advertise or open offer management', async ({ p
   await expect(page.getByRole('button', { name: 'Offers', exact: true })).toHaveCount(0);
   expect(requests.filter((url) => url.endsWith('/offers'))).toHaveLength(0);
 });
+
+for (const mode of ['desktop', 'collapsed', 'mobile']) {
+  test('publisher can submit the same creative to two Auto offers · ' + mode, async ({ page }) => {
+    await page.setViewportSize(mode === 'mobile' ? {width:390,height:844} : {width:1920,height:1080});
+    await setup(page, true);
+    const sent: FormData[] = [];
+    await page.route('**/api/client/kissterra/reviews', async r => {
+      const req = r.request();
+      sent.push(await new Response(req.postDataBuffer(), {
+        headers: { 'content-type': req.headers()['content-type'] },
+      }).formData());
+      return r.fulfill({json:{checks:['auto-insurance',key].map((id,i) => ({id,review:{job_id:String(i+1)}}))}});
+    });
+    await page.goto('/client/uploads?surface=client');
+    if (mode === 'collapsed') await page.getByRole('button',{name:'Collapse navigation'}).click();
+    await page.getByRole('button',{name:'Select multiple offers'}).click();
+    for (const name of ['QuoteScan','DriveWise']) await page.getByRole('checkbox',{name}).check();
+    await page.getByRole('button',{name:'Ad copy', exact:true}).click();
+    await page.getByLabel('Ad copy',{exact:true}).fill('Compare auto insurance quotes online.');
+    await capture(page,'compare-publisher-'+mode);
+    await page.getByRole('button',{name:'Submit to 2 offers'}).click();
+    await expect(page.getByText(/2 of 2 submitted/)).toBeVisible();
+    expect(sent.length).toBe(1);
+    expect(JSON.parse(String(sent[0].get('offer_checks')))).toEqual([{id:'auto-insurance'},{id:key}]);
+    expect(sent[0].has('vertical')).toBe(false);
+  });
+}
+
+for (const mode of ['desktop','collapsed','mobile']) {
+  test('admin can compare two Auto offers and keep the reports distinct · ' + mode, async ({ page }) => {
+    await page.setViewportSize(mode === 'mobile' ? {width:390,height:844} : {width:1920,height:1080});
+    const targets=[...published,added].map(o=>({
+      id:o.id, name:o.name, company:'Kissterra',clientId:'kissterra',enabled:true,
+      verticalId:o.managed ? key : o.categoryId, ...(o.managed ? {categoryId:o.categoryId} : {})
+    }));
+    await page.route('**/api/admin/session',r=>r.fulfill({json:{authorized:true,role:'owner',username:'fixture',can_manage_settings:true}}));
+    await page.route('**/api/admin/review-destinations',r=>r.fulfill({json:targets}));
+    await page.route('**/api/offers/catalog',r=>r.fulfill({json:{offers:[{
+      offer_id:'kissterra',display_name:'Kissterra',enabled:true,configured:true,version:1,
+    }]}}));
+    await page.route('**/api/drive/options',r=>r.fulfill({json:{default_drive_id:'default',options:[]}}));
+    await page.route('**/api/drive/browse?*',r=>r.fulfill({json:{current_folder:{folder_id:'root',name:'Fixture'},items:[],max_selection:300}}));
+    const sent: FormData[]=[];
+    const jobs = ['offer:kissterra',key].map((id,i)=>({id,review:{
+      job_id:'test-'+i, file_name:'Ad copy', status:'complete', progress:100, report_ready:true,
+      message:'Complete', overall_status:i ? 'red' : 'green', offer_ids:['kissterra'], primary_offer_id:'kissterra'
+    }}));
+    await page.route('**/api/reviews/test-*',r=>r.fulfill({json:jobs[r.request().url().endsWith('0')?0:1].review}));
+    await page.route('**/api/reviews',async r=>{
+      const req=r.request();
+      sent.push(await new Response(req.postDataBuffer(),{headers:{'content-type':req.headers()['content-type']}}).formData());
+      await r.fulfill({json:{checks:jobs}});
+    });
+    await page.goto('/reviews/new?surface=admin');
+    if(mode==='collapsed') await page.getByRole('button',{name:'Collapse navigation'}).click();
+    await page.getByRole('button',{name:/DriveWise/}).click();
+    await expect(page.getByRole('button',{name:/QuoteScan/})).toHaveAttribute('aria-pressed','true');
+    await page.getByLabel('Ad copy / platform captions').fill('Compare auto insurance quotes online.');
+    await page.evaluate(()=>window.scrollTo(0,0));
+    await capture(page,'compare-admin-'+mode);
+    await page.getByRole('button',{name:'Compare 2 offers'}).click();
+    const progress=page.getByRole('table').filter({has:page.getByRole('columnheader',{name:'Progress'})});
+    for (const name of ['DriveWise','QuoteScan']) await expect(progress.getByText(name,{exact:true})).toBeVisible();
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(String(sent[0].get('offer_checks')))).toEqual(jobs.map(({id})=>({id})));
+    expect(sent[0].has('vertical')).toBe(false);
+    await expect(progress.getByRole('row').filter({hasText:'QuoteScan'})).toContainText(/green/i);
+    await expect(progress.getByRole('row').filter({hasText:'DriveWise'})).toContainText(/red/i);
+    await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+    await capture(page,'compare-results-'+mode);
+  });
+}

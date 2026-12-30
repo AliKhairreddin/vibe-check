@@ -132,6 +132,8 @@ const groups: EndpointGroup[] = [
 
 const reviewFormFields: RequestField[] = [
   { name: 'offer_name', label: 'Offer name or ID', location: 'form', placeholder: 'kissterra' },
+  { name: 'offer_ids', label: 'Compare offers (JSON array)', location: 'form', placeholder: '["offer:acp","directory:hcp"]',
+    description: 'Use 2–10 IDs from the expanded offers list. Leave offer_name empty.' },
   {
     name: 'creative',
     label: 'Creative file',
@@ -262,14 +264,17 @@ const versionField: RequestField = { name: 'expected_version', location: 'json',
 const endpoints: Endpoint[] = [
   {
     id: 'job-offers', group: 'simple-jobs', method: 'GET', path: '/api/v1/offers',
-    title: 'List available offers', description: 'Use an enabled offer ID or its exact display name as offer_name. For a new self-service offer, use the permanent API offer ID from the advertiser’s Offers page. The default catalog stays the same.', scope: 'reviews:read',
+    title: 'List available offers', description: 'Use an enabled offer ID or its exact display name as offer_name. For a new self-service offer, use the permanent API offer ID from the advertiser’s Offers page. Set expand to true for individual comparison IDs.', scope: 'reviews:read',
+    fields: [{ name: 'expand', label: 'List individual offers', location: 'query', kind: 'boolean', defaultValue: 'false' }],
   },
   {
     id: 'create-batch-job', group: 'simple-jobs', method: 'POST', path: '/api/v1/jobs',
-    title: 'Submit a batch', description: 'Atomically queue 1–300 creatives for one offer. Returns before downloads. Retry the same payload with the same Idempotency-Key.',
+    title: 'Submit a batch', description: 'Use offer_name for one offer or offer_ids for a comparison. Up to 300 creative and offer combinations are accepted together. Reuse the Idempotency-Key when retrying.',
     scope: 'reviews:create', bodyEncoding: 'json',
     fields: [
-      { name: 'offer_name', label: 'Offer name or ID', location: 'json', required: true, placeholder: 'acp' },
+      { name: 'offer_name', label: 'Offer name or ID', location: 'json', placeholder: 'acp' },
+      { name: 'offer_ids', label: 'Compare offers (JSON array)', location: 'json', jsonValue: true, placeholder: '["offer:acp","directory:hcp"]',
+        description: 'Use 2–10 IDs from the expanded offers list. Leave offer_name empty.' },
       { name: 'creatives', label: 'Creatives (JSON array)', location: 'json', kind: 'textarea', jsonValue: true, required: true,
         defaultValue: '[{"asset_id":"asset_12345","creative_name":"Monday Creative","media_url":"https://cdn.example.com/creative.mp4"}]',
         description: 'Up to 300 objects; asset_id must be unique within this batch. Media URLs must remain downloadable until processing finishes.' },
@@ -326,7 +331,9 @@ const endpoints: Endpoint[] = [
       { name: 'asset_id', label: 'Asset ID', location: 'json', required: true, placeholder: 'asset_12345' },
       { name: 'creative_name', label: 'Creative name', location: 'json', required: true, placeholder: 'Monday Creative' },
       { name: 'media_url', label: 'Media URL', location: 'json', required: true, placeholder: 'https://cdn.example.com/creative.mp4' },
-      { name: 'offer_name', label: 'Offer name or ID', location: 'json', placeholder: 'acp', description: 'Restrict analysis to this offer. Omitted only for legacy multi-offer submissions.' },
+      { name: 'offer_name', label: 'Offer name or ID', location: 'json', placeholder: 'acp', description: 'Restrict analysis to this offer. Omit for a comparison.' },
+      { name: 'offer_ids', label: 'Compare offers (JSON array)', location: 'json', jsonValue: true, placeholder: '["offer:acp","directory:hcp"]',
+        description: 'Use 2–10 IDs from the expanded offers list. Leave offer_name empty.' },
       {
         name: 'Idempotency-Key',
         label: 'Idempotency key',

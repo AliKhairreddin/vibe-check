@@ -6162,3 +6162,49 @@ async def test_legacy_scanner_proxy_requires_a_configured_legacy_credential(monk
     assert wrong.status_code == 401
     assert accepted.status_code == 422
     assert owner_header.status_code == 422
+
+
+def test_offer_comparison_shares_media_work_but_never_the_policy_or_report(tmp_path, monkeypatch):
+    from app.review_pipeline.ocr import OcrResult
+    from app.review_pipeline import comparison_cache
+    monkeypatch.setattr(review_storage, 'JOB_DATA_DIR', tmp_path)
+    monkeypatch.setattr(review_storage, 'CONVEX_URL', '')
+    monkeypatch.setattr(review_storage, 'CONVEX_HTTP_SECRET', '')
+    monkeypatch.setattr(comparison_cache, '_entries', comparison_cache.OrderedDict())
+    recognize = Mock(return_value=OcrResult(total_frames=1, successful_frames=1))
+    observe = AsyncMock(return_value={'source':'test', 'observations':[]})
+    monkeypatch.setattr(review_jobs, 'run_ocr', recognize)
+    monkeypatch.setattr(review_jobs, 'observe_frames_with_openrouter', observe)
+    monkeypatch.setattr(review_jobs, 'transcribe', lambda *_: {'source':'manual', 'chunks':[]})
+    monkeypatch.setattr(review_jobs.learning, 'persist_evidence', AsyncMock())
+    monkeypatch.setattr(review_jobs, 'persist_review_evidence_frames', lambda *_: [])
+    monkeypatch.setattr(review_jobs, 'build_and_store_review_pdf_variants', lambda *args, **kwargs: [])
+    inputs = {}
+    async def review(evidence, model):
+        name=evidence['offer']['display_name']
+        inputs[name]=evidence
+        await asyncio.sleep(0.02)
+        return ComplianceReport(overall_status='green', summary='Checked for '+name, findings=[],
+            source_results={'creative':{'status':'green','summary':'Creative checked.'}, 'ad_copy':None})
+    monkeypatch.setattr(review_jobs, 'review_with_openrouter', review)
+    async def run(name, group, color):
+        media=review_storage.job_dir(name)/'sample.png'
+        Image.new('RGB',(48,48),color).save(media)
+        key='custom-offer-'+name.lower()[0]*32
+        profile=OfferProfile(offer_id='kissterra',display_name=name,
+            official_guidelines='Use policy '+name+' only.',vertical_policy_version=1,
+            vertical_policy_name='Auto Insurance',review_category='auto-insurance',vertical_uses_default=False)
+        meta=ReviewRequestMeta(vertical=key,comparison_group=group,offer_profiles=[profile])
+        set_status(name, JobStatus.queued, 0, 'Queued', media.name, vertical=key, offer_ids=['kissterra'])
+        await process_job(name,media,'image',meta)
+        assert get_status(name).status == JobStatus.complete
+        assert get_report(name)['summary']=='Checked for '+name
+    async def compare():
+        await asyncio.gather(run('Alpha','same','white'),run('Bravo','same','white'))
+        assert recognize.call_count==observe.await_count==1
+        await asyncio.gather(run('Charlie','another','white'),run('Delta','same','black'))
+    asyncio.run(compare())
+    assert recognize.call_count==observe.await_count==3
+    for name, evidence in inputs.items():
+        assert 'Use policy '+name+' only.' in str(evidence)
+        assert evidence['offer']['vertical']=='auto-insurance'

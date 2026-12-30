@@ -110,36 +110,61 @@ export const suspendPublisher = mutation({
     return null;
   },
 });
+const reservation = { ...secret, clientId: v.string(), publisherId: v.string(),
+  uploadGroup: v.optional(v.string()), uploadIndex: v.optional(v.number()) };
+
 export const claimSubmission = mutation({
-  args: { ...secret, clientId: v.string(), publisherId: v.string(), jobId: v.string(), verticalId: v.optional(v.string()),
-    uploadGroup: v.optional(v.string()), uploadIndex: v.optional(v.number()) }, returns: v.null(), handler: async (ctx, args) => {
+  args: { ...reservation, jobId: v.string(), verticalId: v.optional(v.string()) }, returns: v.null(),
+  handler: (ctx, args) => reserve(ctx, args, [args]),
+});
+
+export const claimComparison = mutation({
+  args: { ...reservation, checks: v.array(v.object({jobId: v.string(), verticalId: v.string()})) },
+  returns: v.null(),
+  handler: (ctx, args) => {
+    const n = args.checks.length;
+    if (n < 2 || n > 10 || new Set(args.checks.map(c => c.verticalId)).size !== n ||
+        new Set(args.checks.map(c => c.jobId)).size !== n) throw new ConvexError('Invalid offer selection');
+    return reserve(ctx, args, args.checks);
+  },
+});
+
+// One transaction for the whole creative. A revoked grant or a full plan cannot
+// leave the publisher with a partial reservation.
+async function reserve(ctx: MutationCtx, args: {secret:string; clientId:string; publisherId:string;
+  uploadGroup?: string; uploadIndex?:number}, checks: {jobId:string; verticalId?:string}[]) {
     authorize(args.secret);
-    if (args.verticalId && (!await canSubmit(ctx,args.clientId,args.verticalId,args.publisherId) ||
-        !(await selectedVertical(ctx, args.clientId, args.verticalId))?.enabled))
-      throw new ConvexError('This offer is no longer available. Choose another offer.');
+    const pending: string[] = [];
+    for (const {verticalId, jobId} of checks) {
+      if (verticalId && (!await canSubmit(ctx, args.clientId, verticalId, args.publisherId) ||
+          !(await selectedVertical(ctx, args.clientId, verticalId))?.enabled))
+        throw new ConvexError('This offer is no longer available. Choose another offer.');
+      const existing = await ctx.db.query('publisherSubmissions').withIndex('by_client_id_and_job_id', q =>
+        q.eq('clientId', args.clientId).eq('jobId', jobId)).unique();
+      if (!existing) pending.push(jobId);
+      else if (existing.publisherId !== args.publisherId || existing.clientId !== args.clientId)
+        throw new Error('Submission unavailable');
+    }
     await requireBillingAccess(ctx, args.clientId);
     const row = await publisher(ctx, args.publisherId);
     if (!row || row.clientId !== args.clientId || row.status !== 'active') throw new Error('Publisher unavailable');
-    const existing = await ctx.db.query('publisherSubmissions').withIndex('by_client_id_and_job_id', q => q.eq('clientId', args.clientId).eq('jobId', args.jobId)).unique();
-    if (existing) {
-      if (existing.publisherId !== args.publisherId || existing.clientId !== args.clientId) throw new Error('Submission unavailable');
-      await projectSubmissionOwner(ctx, args.clientId, args.jobId, args.publisherId);
-      return null;
-    }
+    for (const {jobId} of checks) await projectSubmissionOwner(ctx, args.clientId, jobId, args.publisherId);
+    if (!pending.length) return null;
     const limits = await plan(ctx, args.clientId);
     const date = new Date();
     const monthStart = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
     const count = await ctx.db.query('publisherSubmissions').withIndex('by_client_id_and_counts_toward_usage_and_created_at', q => q.eq('clientId', args.clientId).eq('countsTowardUsage', true).gte('createdAt', monthStart)).take(limits.monthlyReviewLimit);
-    if (count.length >= limits.monthlyReviewLimit) throw new Error('Monthly review allowance reached. Contact your advertiser to upgrade.');
-    await log(ctx, { actor: row.username, source: 'dashboard', advertiser: args.clientId, publisher: args.publisherId,
-      action: 'Reserved submission', target: args.jobId, status: 202 });
-    await ctx.db.insert('publisherSubmissions', { clientId: args.clientId, publisherId: args.publisherId, jobId: args.jobId,
-      ...(args.uploadGroup ? { uploadGroup: args.uploadGroup, uploadIndex: args.uploadIndex } : {}),
-      createdAt: Date.now(), countsTowardUsage: true });
-    await projectSubmissionOwner(ctx, args.clientId, args.jobId, args.publisherId);
+    if (count.length + pending.length > limits.monthlyReviewLimit)
+      throw new ConvexError('Monthly review allowance reached. Contact your advertiser to upgrade.');
+    for (const jobId of pending) {
+      await log(ctx, { actor: row.username, source: 'dashboard', advertiser: args.clientId, publisher: args.publisherId,
+        action: 'Reserved submission', target: jobId, status: 202 });
+      await ctx.db.insert('publisherSubmissions', { clientId: args.clientId, publisherId: args.publisherId, jobId,
+        ...(args.uploadGroup ? { uploadGroup: args.uploadGroup, uploadIndex: args.uploadIndex } : {}),
+        createdAt: Date.now(), countsTowardUsage: true });
+    }
     return null;
-  },
-});
+}
 export const getSubmission = query({
   args: { ...secret, clientId: v.string(), jobId: v.string() }, returns: v.any(), handler: async (ctx, args) => {
     authorize(args.secret);

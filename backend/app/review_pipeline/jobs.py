@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio, contextlib, logging, re, shutil, anyio
 from functools import partial
+from . import comparison_cache
 from pathlib import Path
 from .media import MediaKind, image_metadata, prepare_image_frame
 from .models import ComplianceReport, Finding, JobStatus, LandingPageSnapshot, OfferComplianceResult, OfferOutcome, OfferProfile, ReviewRequestMeta
@@ -453,29 +454,12 @@ def _completed_offer_outcomes(
         ))
     return sorted(outcomes, key=offer_sort_key)
 
-async def process_job(job_id:str, media_path:Path|None, media_kind:MediaKind, meta:ReviewRequestMeta):
-    jd=job_dir(job_id)
-    audio_path=jd/'audio.wav'
-    queued_at_ms=None
-    status_path=jd/'status.json'
-    if status_path.exists():
-        try:
-            queued_at_ms=int(read_json(status_path).get('created_at'))
-        except (OSError, TypeError, ValueError):
-            queued_at_ms=None
-    timer=ProcessingTimer(job_id, media_kind, queued_at_ms)
-    transcript_task:asyncio.Task[dict]|None=None
-    media_metadata:dict={}
-    completed=False
-    error_type=''
-    ocr_result=OcrResult(not_applicable=media_kind == 'copy_only')
+async def _read_inputs(job_id, jd, media_path, media_kind, meta, timer):
+    audio_path = jd / 'audio.wav'
+    transcript_task = None
+    media_metadata = {}
+    ocr_result = OcrResult(not_applicable=media_kind == 'copy_only')
     try:
-        # Durable partner jobs bypass the in-memory queue, so also select here
-        # from their frozen batch snapshot. Previously selected jobs are a no-op.
-        selected_meta = select_review_policies(meta, media_path.name if media_path else '')
-        if selected_meta is not meta:
-            meta = selected_meta
-            write_json(jd/'request.json', meta.model_dump(mode='json'))
         landing_page = None
         if meta.landing_page_url:
             await _set_status(job_id, JobStatus.extracting_frames, 15, 'Reading landing page and images')
@@ -565,6 +549,63 @@ async def process_job(job_id:str, media_path:Path|None, media_kind:MediaKind, me
                 transcript=await _timed_transcription(timer, audio_path, meta.manual_transcript)
             write_json(jd/'transcript.json', transcript)
             await _set_status(job_id, JobStatus.reviewing_with_llm, 90, 'Reviewing with LLM')
+        return (jd, media_metadata, transcript, frames, ocr_result, visual_observations,
+                evidence_note, landing_page, meta.ad_copy)
+    finally:
+        if transcript_task is not None:
+            with contextlib.suppress(Exception):
+                await transcript_task
+
+
+def _copy_inputs(jd, prepared):
+    source, metadata, transcript, frames, ocr, visuals, note, page, copy = prepared
+    if source != jd:
+        if frames:
+            shutil.copytree(source / 'frames', jd / 'frames', dirs_exist_ok=True,
+                            copy_function=comparison_cache.link_file)
+        if metadata:
+            write_json(jd / 'metadata.json', metadata)
+        write_json(jd / 'frames.json', frames)
+        write_json(jd / 'ocr.json', ocr.rows)
+        write_json(jd / 'visual_observations.json', visuals)
+        write_json(jd / 'transcript.json', transcript)
+    return prepared
+
+
+async def process_job(job_id:str, media_path:Path|None, media_kind:MediaKind, meta:ReviewRequestMeta):
+    jd=job_dir(job_id)
+    queued_at_ms=None
+    status_path=jd/'status.json'
+    if status_path.exists():
+        try:
+            queued_at_ms=int(read_json(status_path).get('created_at'))
+        except (OSError, TypeError, ValueError):
+            queued_at_ms=None
+    timer=ProcessingTimer(job_id, media_kind, queued_at_ms)
+    completed=False
+    error_type=''
+    try:
+        # Durable partner jobs bypass the in-memory queue, so also select here
+        # from their frozen batch snapshot. Previously selected jobs are a no-op.
+        selected_meta = select_review_policies(meta, media_path.name if media_path else '')
+        if selected_meta is not meta:
+            meta = selected_meta
+            write_json(jd/'request.json', meta.model_dump(mode='json'))
+        key = None
+        if meta.comparison_group and (media_path or meta.landing_page_url):
+            # A remote asset may be replaced between downloads. Only share
+            # analysis of exactly the same bytes within this single submission.
+            digest = await asyncio.to_thread(comparison_cache.fingerprint, media_path) if media_path else None
+            key = ('analysis', meta.comparison_group, media_kind, digest)
+        prepared = await comparison_cache.reuse(
+            key, lambda: _read_inputs(job_id, jd, media_path, media_kind, meta, timer),
+            partial(_copy_inputs, jd))
+        source, media_metadata, transcript, frames, ocr_result, visual_observations, evidence_note, landing_page, copy = prepared
+        ocr = ocr_result.rows
+        if meta.landing_page_url:
+            meta = meta.model_copy(update={'ad_copy': copy})
+        if source != jd:
+            await _set_status(job_id, JobStatus.reviewing_with_llm, 90, 'Reviewing shared creative evidence')
         profiles=meta.offer_profiles or [built_in_acp_profile()]
         with timer.stage('offer_reviews'):
             offer_results=await asyncio.gather(*[
@@ -723,9 +764,6 @@ async def process_job(job_id:str, media_path:Path|None, media_kind:MediaKind, me
         elif not meta.api_partner_id and not meta.publisher_id:
             await asyncio.to_thread(send_job_event, failed_record, meta, 'failed', failure_message)
     finally:
-        if transcript_task is not None:
-            with contextlib.suppress(Exception):
-                await transcript_task
         metrics=timer.finish(completed=completed, error_type=error_type)
         try:
             await anyio.to_thread.run_sync(save_processing_metrics, job_id, metrics)
@@ -739,7 +777,7 @@ async def process_job(job_id:str, media_path:Path|None, media_kind:MediaKind, me
             )
         except Exception:
             logger.exception('Could not persist processing timings for job %s.', job_id)
-        for path in (media_path, audio_path):
+        for path in (media_path, jd / 'audio.wav'):
             if path is None:
                 continue
             try:

@@ -79,14 +79,18 @@ export function PublisherUploadsPage() {
     if (only && !previous) setSelection({clientId, id: only});
   }, [clientId, only, previous]);
   const vertical = stale ? '' : previous || only;
+  const [comparison, setComparison] = useState<string[] | null>(null);
+  const targets = comparison ?? (vertical ? [vertical] : []);
+  const available = (id: string) => Boolean(offers?.some(row => row.verticalId === id));
+  const missing = Boolean(offers && targets.some(id => !available(id)));
+  const ready = targets.length > 0 && targets.length <= 10 && targets.every(available);
   const [error, setError] = useState('');
   const query = useQuery({ queryKey: ['submissions', clientId], queryFn: () => listSubmissions(clientId), enabled: session.role === 'publisher', refetchInterval: 5000 });
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formElement = event.currentTarget;
     const shared = new FormData(formElement);
-    if (!offers?.some(row => row.verticalId === vertical)) { setError('Choose an available offer for these items.'); return; }
-    shared.set('vertical', vertical);
+    if (!ready) { setError('Choose available offers for these items.'); return; }
     const values = lines ? splitReviewLines(drafts[mode]) : [drafts[mode].trim()];
     if (mode === 'creative' && !files.length) { setError('Choose a file, or select Headlines or Ad copy to submit text alone.'); return; }
     if (mode !== 'creative' && !values[0]) { setError('Enter content to review.'); return; }
@@ -107,7 +111,9 @@ export function PublisherUploadsPage() {
       const file = mode === 'creative' ? files[index] : null;
       const value = values[file ? 0 : index];
       const form = new FormData();
-      for (const key of ['notes', 'vertical']) form.set(key, String(shared.get(key) ?? ''));
+      form.set('notes', String(shared.get('notes') ?? ''));
+      if (targets.length > 1) form.set('offer_checks', JSON.stringify(targets.map(id => ({id}))));
+      else form.set('vertical', targets[0]);
       form.set(mode === 'page' ? 'landing_page_url' : 'ad_copy', value);
       if (mode === 'headline') form.set('copy_kind', 'headline');
       if (group) {
@@ -121,8 +127,17 @@ export function PublisherUploadsPage() {
       }
       setMessage(`Submitting ${index + 1} of ${count}…`);
       try {
-        await createReview(form, file ? progress => setMessage(`Uploading ${index + 1} of ${count} · ${progress}%`) : undefined, `/api/client/${clientId}`);
-        completed += 1;
+        const result = await createReview(form, file ? progress => setMessage(`Uploading ${index + 1} of ${count} · ${progress}%`) : undefined, `/api/client/${clientId}`);
+        if (targets.length === 1 && !('checks' in result)) completed += 1;
+        else {
+          const errors: string[] = [];
+          for (const id of targets) {
+            const check = 'checks' in result && result.checks.find(row => row.id === id);
+            if (check && check.review?.job_id) completed += 1;
+            else errors.push(`${offers?.find(o => o.verticalId === id)?.name} · ${check && check.error || 'Unconfirmed. Check submissions before retrying.'}`);
+          }
+          if (errors.length) throw new Error(errors.join('\n') + '\nRetry only the missing offers.');
+        }
       } catch (reason) {
         if (file) failedFiles.push(file);
         else failedLines[index] = value;
@@ -133,7 +148,7 @@ export function PublisherUploadsPage() {
       while (next < count) await submitOne(next++);
     }));
     void cache.invalidateQueries({ queryKey: ['submissions', clientId] });
-    setMessage(`${completed} of ${count} submitted. Results stay private until you release them to your advertiser.`);
+    setMessage(`${completed} of ${count * targets.length} submitted. Results stay private until you release them to your advertiser.`);
     if (failures.length) {
       setError(failures.join('\n'));
       if (lines) setDraft(failedLines.filter(Boolean).join('\n'));
@@ -159,7 +174,7 @@ export function PublisherUploadsPage() {
     <Card className="min-w-0">
       <CardHeader>
         <CardTitle>New review</CardTitle>
-        <CardDescription>Each item will be checked against the selected offer’s guidelines.</CardDescription>
+        <CardDescription>{comparison ? 'Submit once to check each item against all selected offers.' : 'Each item will be checked against the selected offer’s guidelines.'}</CardDescription>
       </CardHeader>
       <CardContent>
         <form className="grid min-w-0 gap-5" onSubmit={event => void submit(event)}>
@@ -173,9 +188,39 @@ export function PublisherUploadsPage() {
               ))}
             </div>
             <div className="grid min-w-0 gap-2">
-              {stale && <p role="alert" className="text-sm text-destructive">The selected offer is no longer available. Choose another offer before submitting.</p>}
-              {offers?.length === 1 && !stale ? <p className="text-sm">Offer · <strong>{offers[0].name}</strong></p> : <>
-                <Label htmlFor="publisher-offer">Offer</Label>
+              {!comparison && stale && <p role="alert" className="text-sm text-destructive">The selected offer is no longer available. Choose another offer before submitting.</p>}
+              {comparison ? <fieldset className="grid min-w-0 gap-2">
+                <legend className="sr-only">Offers to compare</legend>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium">Offers · {targets.length} of 10</span>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => {
+                    setSelection({clientId, id: targets.length === 1 ? targets[0] : ''});
+                    setComparison(null);
+                  }}>Single offer</Button>
+                </div>
+                {missing && <div role="alert" className="text-sm text-destructive">
+                  A selected offer is unavailable. Your draft is still on this page.
+                  <Button type="button" size="sm" variant="outline" onClick={() => setComparison(targets.filter(available))}>
+                    Remove unavailable offers
+                  </Button>
+                </div>}
+                <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+                  {offers?.map(({verticalId: id, name}) => {
+                    const active = targets.includes(id);
+                    return <label key={id} className={`flex min-h-11 min-w-0 cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-sm font-medium ${active ? 'border-primary/50 bg-primary/5' : ''}`}>
+                      <Checkbox checked={active} disabled={busy || (!active && targets.length >= 10)}
+                        onChange={event => setComparison(event.target.checked ? [...targets, id] : targets.filter(key => key !== id))} />
+                      <span className="wrap-anywhere">{name}</span>
+                    </label>;
+                  })}
+                </div>
+                <p className="text-xs leading-5 text-muted-foreground">Each offer gets its own review and approval. Each review counts toward the monthly allowance.</p>
+              </fieldset> : offers?.length === 1 && !stale ? <p className="text-sm">Offer · <strong>{offers[0].name}</strong></p> : <>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="publisher-offer">Offer</Label>
+                  {!isDemo() && (offers?.length ?? 0) > 1 && <Button type="button" size="sm" variant="outline"
+                    onClick={() => setComparison(vertical ? [vertical] : [])}>Select multiple offers</Button>}
+                </div>
                 <Select id="publisher-offer" className="h-10" value={vertical}
                   onValueChange={id => {
                     if (id && offers?.some(row => row.verticalId === id)) setSelection({clientId, id});
@@ -212,8 +257,8 @@ export function PublisherUploadsPage() {
                 </> : null}
               </div>
             </details>
-            <Button className="h-10 w-full sm:w-fit" type="submit" disabled={busy || !offers?.some(row => row.verticalId === vertical)}>
-              {busy ? <LoaderCircle className="animate-spin" /> : <Upload />}{busy ? 'Submitting…' : count > 1 ? `Submit ${count} for review` : 'Submit for review'}
+            <Button className="h-10 w-full sm:w-fit" type="submit" disabled={busy || !ready}>
+              {busy ? <LoaderCircle className="animate-spin" /> : <Upload />}{busy ? 'Submitting…' : targets.length > 1 ? `Submit to ${targets.length} offers` : count > 1 ? `Submit ${count} for review` : 'Submit for review'}
             </Button>
           </fieldset>
           {message ? <p role="status" className="text-sm">{message}</p> : null}

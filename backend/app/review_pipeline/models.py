@@ -287,6 +287,13 @@ class ComplianceReport(OfferComplianceResult):
 
 class JobRecord(BaseModel):
     job_id: str
+    overall_status: ResultStatus | None = None
+
+    @field_validator('overall_status', mode='before')
+    @classmethod
+    def normalize_overall_status(cls, value):
+        return normalize_result_status(value) if value is not None else None
+
     file_name: str = ''
     file_size: int | None = None
     status: JobStatus = JobStatus.queued
@@ -336,12 +343,11 @@ class ReviewSources(BaseModel):
 
 class ReviewHistoryItem(JobRecord):
     history_source: str | None = None
-    overall_status: ResultStatus | None = None
     creative_result: ResultStatus | None = None
     ad_copy_result: ResultStatus | None = None
     offer_outcomes: list[OfferOutcome] = Field(default_factory=list)
 
-    @field_validator('overall_status', 'creative_result', 'ad_copy_result', mode='before')
+    @field_validator('creative_result', 'ad_copy_result', mode='before')
     @classmethod
     def normalize_legacy_status(cls, value):
         return normalize_result_status(value) if value is not None else None
@@ -351,7 +357,16 @@ class ReviewHistoryPage(BaseModel):
     next_cursor: str | None = None
     has_more: bool = False
 
+class ReviewTarget(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str = Field(min_length=1, max_length=160)
+    batch_id: str | None = Field(None, pattern='^[0-9a-f]{32}$')
+    batch_item_id: str | None = Field(None, pattern='^[0-9a-f]{32}$')
+
+
 class ReviewRequestMeta(BaseModel):
+    # Random per uploaded creative. Never accepted as a client-supplied cache key.
+    comparison_group: str | None = None
     copy_kind: Literal['ad_copy', 'headline'] = 'ad_copy'
     landing_page_url: str = ''
     ad_copy: str = ''
@@ -566,6 +581,7 @@ class DriveCreativeList(BaseModel):
     files: list[DriveCreativeFile] = Field(default_factory=list)
 
 class CreateDriveReview(BaseModel):
+    offer_checks: list[ReviewTarget] | None = Field(None, min_length=2, max_length=10)
     drive_id: str = Field(default='default', min_length=1, max_length=100)
     file_id: str = Field(min_length=1, max_length=512)
     ad_copy: str = ''

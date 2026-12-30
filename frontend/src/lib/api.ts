@@ -4,6 +4,7 @@ export type ReviewVertical = string;
 
 export type Status = {
   job_id: string;
+  overall_status?: OverallStatus | null;
   file_name: string;
   file_size?: number | null;
   status: string;
@@ -83,7 +84,11 @@ export type DriveSelectionResult = {
   max_selection: number;
 };
 
+export type OfferCheck = { id: string; batch_id?: string; batch_item_id?: string };
+export type SubmissionResult = Status | { checks: { id: string; review?: Status; error?: string }[] };
+
 export type CreateDriveReviewInput = {
+  offer_checks?: OfferCheck[];
   drive_id: string;
   file_id: string;
   ad_copy: string;
@@ -687,14 +692,14 @@ export async function createReview(
   form: FormData,
   onUploadProgress?: (progress: number) => void,
   apiBase = '/api'
-): Promise<Status> {
+): Promise<SubmissionResult> {
   const creative = form.get('creative');
   if (isDemo()) {
     const body: Record<string, unknown> = {};
     form.forEach((value, key) => { if (typeof value === 'string') body[key] = value; });
     if (typeof body.offer_ids === 'string') { const ids = body.offer_ids; try { body.offer_ids = JSON.parse(ids); } catch { body.offer_ids = ids.split(','); } }
     if (creative instanceof File) { body.file_name = creative.name; body.has_creative = true; }
-    const result = await requestJson<Status>(`${apiBase}/reviews`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const result = await requestJson<SubmissionResult>(`${apiBase}/reviews`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     onUploadProgress?.(100);
     return result;
   }
@@ -704,7 +709,7 @@ export async function createReview(
   }
 
   if (!onUploadProgress) {
-    return requestJson<Status>(`${apiBase}/reviews`, {
+    return requestJson<SubmissionResult>(`${apiBase}/reviews`, {
       method: 'POST',
       headers: shardHeaders(shardKey),
       body: form,
@@ -725,7 +730,7 @@ export async function createReview(
     request.onload = () => {
       if (request.status >= 200 && request.status < 300) {
         try {
-          const status = parseJson<Status>(request.responseText);
+          const status = parseJson<SubmissionResult>(request.responseText);
           onUploadProgress(100);
           resolve(status);
         } catch (error) {
@@ -770,9 +775,9 @@ export async function resolveDriveSelection(
   });
 }
 
-export async function createDriveReview(input: CreateDriveReviewInput): Promise<Status> {
+export async function createDriveReview(input: CreateDriveReviewInput): Promise<SubmissionResult> {
   const shardKey = reviewShardKey(input);
-  return requestJson<Status>('/api/drive/reviews', {
+  return requestJson<SubmissionResult>('/api/drive/reviews', {
     method: 'POST',
     headers: shardHeaders(shardKey, { 'content-type': 'application/json' }),
     body: JSON.stringify(input),
@@ -785,7 +790,7 @@ async function createChunkedReview(
   onUploadProgress: (progress: number) => void,
   shardKey: string,
   apiBase = '/api'
-): Promise<Status> {
+): Promise<SubmissionResult> {
   const upload = await requestJson<ChunkedUpload>(`${apiBase}/uploads`, {
     method: 'POST',
     headers: shardHeaders(shardKey, { 'content-type': 'application/json' }),
@@ -815,14 +820,14 @@ async function createChunkedReview(
     if (key !== 'creative' && typeof value === 'string') completionForm.append(key, value);
   }
   try {
-    return await requestJson<Status>(`${apiBase}/uploads/${upload.upload_id}/complete`, {
+    return await requestJson<SubmissionResult>(`${apiBase}/uploads/${upload.upload_id}/complete`, {
       method: 'POST',
       headers: shardHeaders(shardKey),
       body: completionForm,
     });
   } catch (completionError) {
     try {
-      if (apiBase !== '/api') throw completionError;
+      if (apiBase !== '/api' || form.has('offer_checks')) throw completionError;
       return await getStatus(upload.upload_id);
     } catch {
       throw completionError;

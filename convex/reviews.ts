@@ -878,6 +878,7 @@ export const getBatchProgress = query({
   returns: v.array(v.object({
     job_id: v.string(), file_name: v.string(), status: v.string(), progress: v.number(),
     message: v.string(), report_ready: v.boolean(), vertical: v.string(),
+    overall_status: v.optional(v.string()),
     released_offer_ids: v.union(v.array(v.string()), v.null()),
     released_at: v.union(v.number(), v.null()),
   })),
@@ -889,6 +890,7 @@ export const getBatchProgress = query({
     return rows.filter(row => row.deletedAt === undefined).map(row => ({
       job_id: row.jobId, file_name: row.fileName, status: row.status, progress: row.progress,
       message: row.message, report_ready: row.reportReady,
+      ...(row.status === 'complete' && row.reportReady ? { overall_status: overallStatus(row.report) ?? undefined } : {}),
       vertical: row.vertical ?? classifyReviewVertical(row.fileName),
       released_offer_ids: row.releasedOfferIds ?? null, released_at: row.releasedAt ?? null,
     }));

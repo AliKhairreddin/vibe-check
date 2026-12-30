@@ -10,7 +10,8 @@ import shutil
 import uuid
 from typing import Any
 
-from . import storage
+from . import comparison_cache, storage
+from dataclasses import replace
 from .jobs import process_job
 from .models import JobStatus, ReviewRequestMeta
 from .partner_api import ApiBatchJobInput, ApiPrincipal, PartnerMediaError, _convex_call, download_api_media
@@ -50,6 +51,28 @@ def submit_batch(principal: ApiPrincipal, payload: ApiBatchJobInput, meta: Revie
     }
     if (meta.vertical or '').startswith('custom-offer-'):
         args['routeId'] = meta.vertical
+    if idempotency_key:
+        args['idempotencyKey'] = idempotency_key
+    return _convex_call('mutation', 'apiJobs:submit', args)
+
+
+def submit_comparison(principal, payload, checks, idempotency_key: str, max_bytes: int):
+    """Save every target and its policy snapshot in the same admission transaction."""
+    creatives = getattr(payload, 'creatives', None) or [payload]
+    canonical = payload.model_dump(mode='json')
+    canonical['offer_ids'] = [key for key, _ in checks]
+    args = {
+        'partnerId': principal.partner_id, 'apiKeyId': principal.api_key_id,
+        'batchId': f'batch_{uuid.uuid4().hex}',
+        'requestHash': hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
+        'offerId': checks[0][1].primary_offer_id, 'offerName': 'Comparison', 'requestMeta': '',
+        'maxBytes': max_bytes,
+        'targets': [{'id': key, 'workspace': meta.primary_offer_id, 'vertical': meta.vertical,
+                     'name': meta.offer_profiles[0].display_name, 'requestMeta': meta.model_dump_json()}
+                    for key, meta in checks],
+        'creatives': [{'jobId': uuid.uuid4().hex, 'assetId': c.asset_id,
+                       'creativeName': c.creative_name, 'mediaUrl': c.media_url} for c in creatives],
+    }
     if idempotency_key:
         args['idempotencyKey'] = idempotency_key
     return _convex_call('mutation', 'apiJobs:submit', args)
@@ -105,8 +128,16 @@ async def _process_remote_job(claim: dict) -> tuple[bool, bool, str]:
     job_id = claim['job_id']
     meta = ReviewRequestMeta.model_validate_json(claim['request_meta'])
     meta.api_external_id = claim['asset_id']
+    if claim.get('comparison_group'):
+        meta.comparison_group = claim['comparison_group']
     jd = storage.job_dir(job_id)
-    downloaded = await download_api_media(claim['media_url'], claim['creative_name'], jd, claim['max_bytes'])
+    def reuse_download(media):
+        path = jd / media.file_name
+        comparison_cache.link_file(media.path, path)
+        return replace(media, path=path)
+    key = ('download', meta.comparison_group) if meta.comparison_group else None
+    downloaded = await comparison_cache.reuse(key, lambda: download_api_media(
+        claim['media_url'], claim['creative_name'], jd, claim['max_bytes']), reuse_download)
     (jd / 'request.json').write_text(meta.model_dump_json(indent=2), encoding='utf-8')
     initial_status = JobStatus.processing_image if downloaded.media_kind == 'image' else JobStatus.processing_video
     await asyncio.to_thread(storage.set_status, job_id, initial_status, 1, 'Creative downloaded; starting analysis',
